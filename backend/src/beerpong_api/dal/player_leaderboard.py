@@ -11,7 +11,7 @@ import logging
 from dataclasses import dataclass, field
 
 from beerpong_api.dal.heat import (
-    _get_heat_state,  # pyright: ignore[reportPrivateUsage]
+    _get_heat_state,  # pyright: ignore[reportPrivateUsage] -- same-package accessor, as in dal/matches.py; public accessor deferred until story B reworks dal/heat.py
 )
 from beerpong_api.dal.matches import list_matches
 from beerpong_api.dal.players import list_players

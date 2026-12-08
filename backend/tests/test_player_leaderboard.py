@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 
 from beerpong_api.dal.heat import set_appg_min_games
 from beerpong_api.dal.players import create_player, set_player_active
-from beerpong_api.db.client import get_container
-from beerpong_api.db.models import MatchResult, PlayerCreate
+from beerpong_api.db.client import get_container, get_players_container
+from beerpong_api.db.models import MatchResult, Player, PlayerCreate
 from beerpong_api.main import app
 
 client = TestClient(app)
@@ -22,6 +22,12 @@ _NAMES = ("Alice", "Bob", "Cara", "Dan", "Eve", "Finn")
 def _make_players(*names: str) -> dict[str, str]:
     """Create players and return ``{name: id}`` (names are title-cased on persist)."""
     return {name: create_player(PlayerCreate(name=name)).id for name in names}
+
+
+def _insert_raw_player(player_id: str, name: str) -> None:
+    """Persist a player verbatim, bypassing the DAL's name normalisation and uuid ids."""
+    doc = Player(id=player_id, name=name).model_dump(by_alias=True)
+    get_players_container().upsert_item(doc)  # pyright: ignore[reportUnknownMemberType]
 
 
 def _insert_match(
@@ -226,6 +232,59 @@ def test_player_leaderboard_without_appg_sorts_by_total_points_then_name() -> No
         ("Cara", 1),
         ("Dan", 1),
     ]
+
+
+def test_player_leaderboard_without_appg_wins_per_game_breaks_total_points_tie() -> None:
+    ids = _make_players("Xia", "Abe", "P1", "Q1", "P2", "Q2")
+    xia, abe, p1, q1, p2, q2 = (ids[n] for n in ("Xia", "Abe", "P1", "Q1", "P2", "Q2"))
+    set_appg_min_games(5)
+    _insert_match([xia], [p1], 3, 2)  # Xia win, 3 cups -> 4 points
+    _insert_match([xia], [q1], 4, 5)  # Xia loss, 4 cups -> 3 points
+    _insert_match([abe], [p2], 3, 3)  # Abe tie, 3 cups -> 3 points
+    _insert_match([abe], [q2], 4, 4)  # Abe tie, 4 cups -> 4 points
+
+    board = _board()
+
+    assert all(x["appg"] is None for x in board)
+    tied = [x for x in board if x["name"] in {"Xia", "Abe"}]
+    assert [x["name"] for x in tied] == ["Xia", "Abe"]  # wpg 0.5 beats 0.0 despite name order
+    assert tied[0]["total_points"] == tied[1]["total_points"] == 7
+    assert tied[0]["total_cups"] == tied[1]["total_cups"] == 7
+
+
+def test_player_leaderboard_without_appg_total_cups_breaks_wins_per_game_tie() -> None:
+    ids = _make_players("Abe", "Zoe", "P1", "P2")
+    abe, zoe, p1, p2 = (ids[n] for n in ("Abe", "Zoe", "P1", "P2"))
+    set_appg_min_games(5)
+    _insert_match([abe], [p1], 4, 4)  # Abe tie, 4 cups -> 4 points, wpg 0
+    _insert_match([zoe], [p2], 5, 6)  # Zoe loss, 5 cups -> 4 points, wpg 0
+
+    board = _board()
+
+    assert all(x["appg"] is None for x in board)
+    tied = [x["name"] for x in board if x["name"] in {"Abe", "Zoe"}]
+    assert tied == ["Zoe", "Abe"]  # Zoe has more cups despite sorting later by name
+
+
+def test_player_leaderboard_name_tiebreak_ignores_case() -> None:
+    # Raw insert: the DAL title-cases names on create, so mixed case needs a direct write.
+    _insert_raw_player("id-1", "Bob")
+    _insert_raw_player("id-2", "alice")
+
+    board = _board()
+
+    # Plain string order would put "Bob" before "alice"; casefold order is alice, Bob.
+    assert [x["name"] for x in board] == ["alice", "Bob"]
+
+
+def test_player_leaderboard_player_id_is_final_tiebreak_for_identical_names() -> None:
+    _insert_raw_player("id-2", "Sam")
+    _insert_raw_player("id-3", "Sam")
+    _insert_raw_player("id-1", "Sam")
+
+    board = _board()
+
+    assert [x["player_id"] for x in board] == ["id-1", "id-2", "id-3"]
 
 
 def test_player_leaderboard_inactive_players_are_included_flagged() -> None:

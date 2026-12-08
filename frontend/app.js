@@ -381,15 +381,6 @@ function renderLeaderboard(entries) {
   applyTeamHighlight();
 }
 
-// Escapes quotes as well as <, > and &, so the result is safe both as element
-// text and inside a double- or single-quoted attribute value.
-const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
-
-function escapeHtml(text) {
-  if (text === null || text === undefined) return "";
-  return String(text).replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
-}
-
 // ── Score Animation ──────────────────────────────────────────────────
 
 // `isPerPlayer` (shuffled): the "+1 / -1" merges into each player's points for

@@ -458,6 +458,8 @@ if (typeof document !== "undefined") initHeatFlow();
 // Node smoke tests load the pure helpers through here; browsers have no `module`.
 if (typeof module !== "undefined") {
   module.exports = {
+    adoptClockOffset,
+    clockWatch,
     cooldownRemainingSeconds,
     busyRetryDelayMs,
     formatCountdown,

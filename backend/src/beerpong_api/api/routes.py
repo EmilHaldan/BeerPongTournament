@@ -88,25 +88,17 @@ router = APIRouter()
 _MAX_UPLOAD_BYTES = 256 * 1024
 
 
-def _require_admin(token: str | None) -> None:
-    """Raise 403 unless ``token`` matches the configured admin token.
-
-    Used by the newer admin routes: a missing ``X-Admin-Token`` header is
-    treated the same as a wrong one (403) instead of FastAPI's default 422.
-    """
-    if token != get_settings().ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
-
-
 def require_admin(
     x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
 ) -> None:
-    """Dependency form of :func:`_require_admin`.
+    """Raise 403 unless ``X-Admin-Token`` matches the configured admin token.
 
-    FastAPI resolves dependencies before validating the request body, so a bad
-    or missing token always yields 403 even when the body is malformed.
+    A missing header is treated the same as a wrong one (403) instead of FastAPI's
+    default 422. FastAPI resolves dependencies before validating the request body, so
+    a bad or missing token yields 403 even when the body is malformed.
     """
-    _require_admin(x_admin_token)
+    if x_admin_token != get_settings().ADMIN_TOKEN:
+        raise HTTPException(status_code=403, detail="Invalid admin token")
 
 
 @router.get("/health")
@@ -124,19 +116,15 @@ def get_matches() -> list[MatchResult]:
     return list_matches()
 
 
-@router.delete("/matches/{match_id}", status_code=200)
+@router.delete("/matches/{match_id}", status_code=200, dependencies=[Depends(require_admin)])
 def remove_match(
     match_id: str,
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
 ) -> dict[str, str]:
     """Delete a single match by ID (admin only).
 
     Requires the ``X-Admin-Token`` header to match the configured
     ``ADMIN_TOKEN`` environment variable.
     """
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     if not delete_match(match_id):
         raise HTTPException(status_code=404, detail="Match not found")
     refresh_schedule()  # the recorded history is a forecast input
@@ -212,10 +200,9 @@ def get_teams() -> list[Team]:
     return list_teams()
 
 
-@router.post("/teams", response_model=Team, status_code=201)
+@router.post("/teams", response_model=Team, status_code=201, dependencies=[Depends(require_admin)])
 def add_team(
     payload: TeamCreate,
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
 ) -> Team:
     """Create a new team (admin only).
 
@@ -223,28 +210,21 @@ def add_team(
     When any member_id does not resolve to an existing player, the DAL raises
     ``ValueError`` and this endpoint returns HTTP 400.
     """
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     try:
         return create_team(payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.delete("/teams/{team_id}", status_code=200)
+@router.delete("/teams/{team_id}", status_code=200, dependencies=[Depends(require_admin)])
 def remove_team(
     team_id: str,
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
 ) -> dict[str, str]:
     """Delete a team by ID (admin only).
 
     Players attached to the team are detached (their ``team_id`` is cleared)
     before the team document is removed. Players survive.
     """
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     if not delete_team(team_id):
         raise HTTPException(status_code=404, detail="Team not found")
     return {"status": "deleted", "id": team_id}
@@ -256,11 +236,15 @@ def get_names() -> list[str]:
     return get_team_names()
 
 
-@router.post("/admin/teams/upload-csv", response_model=ImportSummary, status_code=200)
+@router.post(
+    "/admin/teams/upload-csv",
+    response_model=ImportSummary,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
 async def upload_teams_csv(
     file: UploadFile = File(...),  # noqa: B008
     dry_run: bool = False,
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
 ) -> ImportSummary:
     """Upload a team roster CSV (admin only).
 
@@ -270,9 +254,6 @@ async def upload_teams_csv(
     model. Validation failures return 400 with the full per-row error list so
     the frontend can surface each problem.
     """
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
 
     # Size cap enforced server-side — upload.size is populated by FastAPI's
     # multipart parser when the Content-Length is known.
@@ -324,22 +305,19 @@ def get_players() -> list[Player]:
     return list_players()
 
 
-@router.post("/players", response_model=Player, status_code=201)
+@router.post(
+    "/players", response_model=Player, status_code=201, dependencies=[Depends(require_admin)]
+)
 def add_player(
     payload: PlayerCreate,
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
 ) -> Player:
     """Create a new player (admin only)."""
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     return create_player(payload)
 
 
-@router.delete("/players/{player_id}", status_code=200)
+@router.delete("/players/{player_id}", status_code=200, dependencies=[Depends(require_admin)])
 def remove_player(
     player_id: str,
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
 ) -> dict[str, str]:
     """Delete a player by ID (admin only).
 
@@ -348,9 +326,6 @@ def remove_player(
     player is referenced by any recorded match or is playing in the current
     shuffled heat — disable them instead (and reshuffle the heat if no score is in).
     """
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     try:
         deleted = delete_player(player_id)
     except PlayerHasMatchesError as exc:
@@ -360,11 +335,15 @@ def remove_player(
     return {"status": "deleted", "id": player_id}
 
 
-@router.post("/players/{player_id}/team", response_model=Player, status_code=200)
+@router.post(
+    "/players/{player_id}/team",
+    response_model=Player,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
 def assign_team_to_player(
     player_id: str,
     payload: PlayerTeamAssignment,
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
 ) -> Player:
     """Assign (or un-assign) a player to a team (admin only).
 
@@ -372,9 +351,6 @@ def assign_team_to_player(
     updated, new team's ``member_ids`` is updated, and the player's
     ``team_id`` is refreshed in one logical operation.
     """
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     try:
         return assign_player_to_team(player_id, payload.team_id)
     except ValueError as exc:
@@ -420,18 +396,13 @@ def admin_set_mode(payload: ModeUpdate) -> HeatInfo:
     return heat_info
 
 
-@router.post("/admin/reset", status_code=200)
-def admin_reset(
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
-) -> dict[str, object]:
+@router.post("/admin/reset", status_code=200, dependencies=[Depends(require_admin)])
+def admin_reset() -> dict[str, object]:
     """Delete all match results (admin only).
 
     Requires the ``X-Admin-Token`` header to match the configured
     ``ADMIN_TOKEN`` environment variable.
     """
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
 
     deleted = reset_matches()
     refresh_schedule()  # the recorded history is a forecast input
@@ -439,36 +410,29 @@ def admin_reset(
     return {"deleted": deleted, "status": "ok"}
 
 
-@router.post("/admin/verify", status_code=200)
-def admin_verify(
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
-) -> dict[str, str]:
+@router.post("/admin/verify", status_code=200, dependencies=[Depends(require_admin)])
+def admin_verify() -> dict[str, str]:
     """Verify the admin token without performing any action."""
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     return {"status": "ok"}
 
 
-@router.delete("/admin/teams", status_code=200)
-def admin_wipe_teams(
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
-) -> dict[str, object]:
+@router.delete("/admin/teams", status_code=200, dependencies=[Depends(require_admin)])
+def admin_wipe_teams() -> dict[str, object]:
     """Delete every team and detach every player (admin only).
 
     Players survive with ``team_id=None``. Matches are untouched.
     """
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     deleted = wipe_all_teams()
     return {"deleted": deleted, "status": "ok"}
 
 
-@router.post("/admin/start-knockout", response_model=HeatInfo, status_code=200)
-def admin_start_knockout(
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
-) -> HeatInfo:
+@router.post(
+    "/admin/start-knockout",
+    response_model=HeatInfo,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
+def admin_start_knockout() -> HeatInfo:
     """Begin the top-4 single-elimination bracket (admin only).
 
     Fixed mode: top-4 teams; 400 when fewer than 4 eligible teams (with members) are
@@ -476,43 +440,30 @@ def admin_start_knockout(
     players with an APPG; 400 with the reason when fewer than 4 qualify. Both: 400 when
     the tournament is not in the regular phase.
     """
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     try:
         return start_knockout()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/admin/reset-tournament", status_code=200)
-def admin_reset_tournament(
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
-) -> dict[str, object]:
+@router.post("/admin/reset-tournament", status_code=200, dependencies=[Depends(require_admin)])
+def admin_reset_tournament() -> dict[str, object]:
     """Reset every match and every scrap of heat state (admin only).
 
     Wipes the matches container AND resets phase / knockout_seeds / frozen
     so the drunk-replay path is a single click.
     """
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     deleted = reset_matches()
     reset_tournament()
     return {"deleted": deleted, "status": "ok"}
 
 
-@router.delete("/admin/players", status_code=200)
-def admin_wipe_players(
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
-) -> dict[str, object]:
+@router.delete("/admin/players", status_code=200, dependencies=[Depends(require_admin)])
+def admin_wipe_players() -> dict[str, object]:
     """Delete every player and clear every team's member_ids (admin only).
 
     Teams survive with empty ``member_ids``. Matches are untouched.
     """
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     deleted = wipe_all_players()
     return {"deleted": deleted, "status": "ok"}
 
@@ -531,10 +482,14 @@ def get_heat() -> HeatInfo:
     return poll_heat_info()
 
 
-@router.post("/heat/start-next", response_model=HeatInfo, status_code=200)
+@router.post(
+    "/heat/start-next",
+    response_model=HeatInfo,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
 def start_next_heat(
     payload: dict[str, bool] | None = None,
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
 ) -> HeatInfo:
     """Advance to the next heat and return the new matchups (admin only).
 
@@ -542,9 +497,6 @@ def start_next_heat(
     path so teams with the fewest matches get priority, regardless of the
     table count.
     """
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     last_heat = bool((payload or {}).get("last_heat", False))
     try:
         return advance_heat(last_heat=last_heat)
@@ -571,15 +523,13 @@ def reshuffle_heat_route() -> HeatInfo:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/heat/set", response_model=HeatInfo, status_code=200)
+@router.post(
+    "/heat/set", response_model=HeatInfo, status_code=200, dependencies=[Depends(require_admin)]
+)
 def set_heat_value(
     payload: dict[str, int],
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
 ) -> HeatInfo:
     """Set the heat to a specific value (admin only)."""
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     heat_number = payload.get("heat")
     if heat_number is None or heat_number < 1:
         raise HTTPException(status_code=400, detail="Heat must be a positive integer")
@@ -603,36 +553,38 @@ def vote_to_start_heat(payload: HeatVote) -> HeatInfo:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/heat/start-timer", response_model=HeatInfo, status_code=200)
-def start_timer(
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
-) -> HeatInfo:
+@router.post(
+    "/heat/start-timer",
+    response_model=HeatInfo,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
+def start_timer() -> HeatInfo:
     """Start the heat countdown timer (admin only)."""
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     return start_heat_timer()
 
 
-@router.post("/heat/timer-duration", response_model=HeatInfo, status_code=200)
+@router.post(
+    "/heat/timer-duration",
+    response_model=HeatInfo,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
 def set_timer_duration_route(
     payload: dict[str, int],
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
 ) -> HeatInfo:
     """Set the heat timer duration in seconds (admin only)."""
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     seconds = payload.get("seconds")
     if seconds is None or seconds < 60:
         raise HTTPException(status_code=400, detail="Duration must be at least 60 seconds")
     return set_timer_duration(seconds)
 
 
-@router.post("/heat/tables", response_model=HeatInfo, status_code=200)
+@router.post(
+    "/heat/tables", response_model=HeatInfo, status_code=200, dependencies=[Depends(require_admin)]
+)
 def set_tables_route(
     payload: dict[str, int],
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
 ) -> HeatInfo:
     """Set the number of physical tables available (admin only).
 
@@ -643,9 +595,6 @@ def set_tables_route(
     to fit in the next heat, we need ``sitters <= 2 * count``, i.e.
     ``teams <= 4 * count``.
     """
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     count = payload.get("count")
     if count is None or count < 1:
         raise HTTPException(status_code=400, detail="Tables count must be at least 1")
@@ -663,15 +612,16 @@ def set_tables_route(
     return set_tables(count)
 
 
-@router.post("/heat/max-cups", response_model=HeatInfo, status_code=200)
+@router.post(
+    "/heat/max-cups",
+    response_model=HeatInfo,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
 def set_max_cups_route(
     payload: dict[str, int],
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
 ) -> HeatInfo:
     """Set the per-team max cups (upper bound on a single match score)."""
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     count = payload.get("count")
     if count is None or count < 1:
         raise HTTPException(status_code=400, detail="Max cups must be at least 1")
@@ -706,18 +656,16 @@ def set_vote_threshold_route(payload: VoteThresholdUpdate) -> HeatInfo:
     return set_vote_threshold_pct(pct)
 
 
-@router.post("/heat/frozen", response_model=HeatInfo, status_code=200)
+@router.post(
+    "/heat/frozen", response_model=HeatInfo, status_code=200, dependencies=[Depends(require_admin)]
+)
 def set_frozen_route(
     payload: dict[str, bool],
-    x_admin_token: str = Header(..., alias="X-Admin-Token"),
 ) -> HeatInfo:
     """Freeze or unfreeze the tournament (admin only).
 
     While frozen, POST /matches is rejected with HTTP 400.
     """
-    settings = get_settings()
-    if x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid admin token")
     frozen = payload.get("frozen")
     if frozen is None:
         raise HTTPException(status_code=400, detail="Missing 'frozen' boolean in payload")

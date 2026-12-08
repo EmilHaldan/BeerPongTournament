@@ -139,7 +139,7 @@ Run the **Destroy Infrastructure** workflow (Actions -> Destroy Infrastructure -
 
 ## API Reference
 
-All admin-protected endpoints require an `X-Admin-Token` header matching the `ADMIN_TOKEN` env var. Non-admin endpoints are public.
+All admin-protected endpoints require an `X-Admin-Token` header matching the `ADMIN_TOKEN` env var. Non-admin endpoints are public. All admin endpoints return 403 for a missing or wrong token (never 401 or 422).
 
 ### Health
 

@@ -37,9 +37,28 @@ async function readErrorMessage(resp) {
 
 // ── Painting the mode into the DOM ───────────────────────────────────
 
+// The Scoreboard's explanation while the mode is still unknown. One persistent
+// role="status" element whose text is swapped (a status region that is toggled with
+// display:none is often not announced); empty once the mode is known.
+const SCOREBOARD_STATUS_CONNECTING = "Connecting to the server…";
+const SCOREBOARD_STATUS_FAILED = "Couldn’t load the leaderboard yet. Still trying…";
+
+function updateScoreboardStatus() {
+  const el = document.getElementById("scoreboard-status");
+  if (!el) return;
+  let text = "";
+  if (document.body.dataset.mode === "unknown") {
+    text = document.body.dataset.labelsNeutral
+      ? SCOREBOARD_STATUS_FAILED
+      : SCOREBOARD_STATUS_CONNECTING;
+  }
+  if (el.textContent !== text) el.textContent = text;
+}
+
 function paintMode(mode) {
   document.body.dataset.mode = mode;
   delete document.body.dataset.labelsNeutral;
+  updateScoreboardStatus();
   document.querySelectorAll("[data-label-fixed]").forEach((el) => {
     el.textContent = mode === MODE_SHUFFLED ? el.dataset.labelShuffled : el.dataset.labelFixed;
   });
@@ -75,10 +94,13 @@ const NEUTRAL_TAB_LABEL = "Roster";
 function showNeutralLabels() {
   if (currentMode !== null || document.body.dataset.mode !== "unknown") return;
   document.body.dataset.labelsNeutral = "true";
+  updateScoreboardStatus();
   document.querySelectorAll("[data-label-fixed]").forEach((el) => {
     el.textContent = NEUTRAL_TAB_LABEL;
   });
 }
+
+updateScoreboardStatus();
 
 // Prime from the last known mode so the Teams/Players label doesn't flicker
 // on reload. The first /heat response corrects it if the cache is stale.
@@ -347,7 +369,7 @@ async function confirmModeSwitch() {
     modeSwitchInFlight = false;
     modeSwitchAbort = null;
     closeModeModal();
-    renderHeatInfo(data);
+    applyHeatInfoFromAction(data);
     loadAdminHeatInfo();
     loadAdminPlayers();
     loadAdminTeams();
@@ -418,7 +440,7 @@ modeEl("reshuffle-btn").addEventListener("click", async () => {
     if (!resp.ok) throw new Error(await readErrorMessage(resp));
     const data = await resp.json().catch(() => null);
     if (data && typeof data.current_heat === "number") {
-      renderHeatInfo(data);
+      applyHeatInfoFromAction(data);
     } else {
       loadHeatInfo();
     }

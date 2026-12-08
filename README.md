@@ -96,7 +96,7 @@ Open `http://localhost:3000`. By default, `config.js` points the API URL to `htt
 
 #### Frontend tests
 
-The pure helpers (HTML escaping, team-member resolution, heat-flow clock/countdown/vote/knockout logic) have unit tests that use only Node's built-in test runner - no npm install, no `package.json`. Node 22 or newer is expected.
+The pure helpers (HTML escaping, team-member resolution, heat-flow clock/countdown/vote/knockout logic) have unit tests that use only Node's built-in test runner - no npm install, no `package.json`. Node 22 or newer is required, because the quoted glob form `node --test "tests/*.test.js"` is only expanded by Node itself from v21 on (22 is the first LTS with it).
 
 ```bash
 cd frontend

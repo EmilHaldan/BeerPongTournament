@@ -32,7 +32,10 @@
     <!-- Scoreboard tab -->
     <section id="tab-scoreboard" class="tab-content">
       <h2>Leaderboard</h2>
-      <table id="leaderboard-table">
+      <!-- Only while the tournament mode is still unknown (first /heat sync pending or failed) -->
+      <p class="mode-unknown-only when-connecting" role="status">Connecting to the server&hellip;</p>
+      <p class="mode-unknown-only when-failed" role="status">Couldn&rsquo;t load the leaderboard yet. Still trying&hellip;</p>
+      <table id="leaderboard-table" class="fixed-only">
         <thead>
           <tr>
             <th></th>
@@ -49,6 +52,27 @@
           </tr>
         </tbody>
       </table>
+
+      <!-- Shuffled mode: players, never the team leaderboard (it would list ephemeral pairs) -->
+      <table id="player-leaderboard-table" class="shuffled-only">
+        <thead>
+          <tr>
+            <th scope="col"><span class="sr-only">Rank</span></th>
+            <th scope="col">Player</th>
+            <th scope="col">Games</th>
+            <th scope="col">W</th>
+            <th scope="col">L</th>
+            <th scope="col">Points</th>
+            <th scope="col">APPG</th>
+          </tr>
+        </thead>
+        <tbody id="player-leaderboard-body">
+          <tr>
+            <td colspan="7" class="empty-msg">No players yet</td>
+          </tr>
+        </tbody>
+      </table>
+      <p id="appg-hint" class="table-note shuffled-only"></p>
     </section>
 
     <!-- Next Heat tab -->
@@ -67,6 +91,7 @@
       </div>
       <div id="winner-banner" class="winner-banner hidden"></div>
       <h2 id="heat-matchups-heading" style="text-align:center; margin: 1.5rem 0 1rem;">Matchups</h2>
+      <p class="heat-hint shuffled-only">Tap a table to see how each player is doing.</p>
       <div id="heat-matchups" class="heat-matchups">
         <p class="empty-msg">No matchups generated yet</p>
       </div>
@@ -74,6 +99,14 @@
         <h3>Sitting out this heat</h3>
         <ul id="heat-sitting-out-list"></ul>
       </div>
+      <section id="heat-next" class="heat-next hidden" aria-labelledby="heat-next-title">
+        <div class="heat-next-head">
+          <h3 id="heat-next-title">Next heat</h3>
+          <span class="heat-next-flag">Subject to change</span>
+        </div>
+        <ul id="heat-next-matchups" class="next-list"></ul>
+        <p id="heat-next-sitting-out" class="next-sitting hidden"></p>
+      </section>
     </section>
 
     <!-- Matches tab -->
@@ -102,12 +135,23 @@
     <section id="tab-register" class="tab-content">
       <h2>Register Match Result</h2>
       <form id="match-form">
+        <!-- Shuffled mode: pick the table, then see who is playing -->
+        <fieldset id="table-picker" class="table-picker shuffled-only">
+          <legend>Table</legend>
+          <div id="table-picker-options" class="table-picker-options">
+            <p class="muted">Loading tables&hellip;</p>
+          </div>
+        </fieldset>
         <div class="form-row">
-          <div class="form-group">
+          <div class="form-group fixed-only">
             <label for="team1_name">Team 1</label>
             <select id="team1_name" name="team1_name" required>
               <option value="" disabled selected>Select a team</option>
             </select>
+          </div>
+          <div class="form-group lineup-group shuffled-only">
+            <span id="team1-lineup-label" class="lineup-label">Team 1</span>
+            <div id="team1_players" class="lineup-names" aria-labelledby="team1-lineup-label" aria-live="polite"></div>
           </div>
           <div class="form-group">
             <label for="team1_score">Cups Hit</label>
@@ -124,11 +168,15 @@
         </div>
         <div class="versus">VS</div>
         <div class="form-row">
-          <div class="form-group">
+          <div class="form-group fixed-only">
             <label for="team2_name">Team 2</label>
             <select id="team2_name" name="team2_name" required>
               <option value="" disabled selected>Select a team</option>
             </select>
+          </div>
+          <div class="form-group lineup-group shuffled-only">
+            <span id="team2-lineup-label" class="lineup-label">Team 2</span>
+            <div id="team2_players" class="lineup-names" aria-labelledby="team2-lineup-label" aria-live="polite"></div>
           </div>
           <div class="form-group">
             <label for="team2_score">Cups Hit</label>
@@ -149,7 +197,8 @@
             <input type="number" id="heat" name="heat" min="0" value="1" readonly class="locked-input" />
           </div>
         </div>
-        <button type="submit" class="btn primary">Submit Match</button>
+        <div id="register-error" class="inline-feedback error hidden" role="alert"></div>
+        <button type="submit" id="match-submit" class="btn primary">Submit Match</button>
       </form>
       <div id="success-msg" class="success-msg hidden">Match registered! ✓</div>
     </section>
@@ -181,18 +230,20 @@
 
       <div id="teams-view-players" class="teams-view active">
         <h2>Registered Players</h2>
+        <p id="self-hint" class="self-hint">Tick your name to highlight it across the app.</p>
         <table id="players-table">
           <thead>
             <tr>
               <th>#</th>
               <th>Name</th>
               <th class="fixed-only">Team</th>
-              <th></th>
+              <th class="shuffled-only">Status</th>
+              <th>Me</th>
             </tr>
           </thead>
           <tbody id="players-body">
             <tr>
-              <td colspan="4" class="empty-msg">No players registered yet</td>
+              <td colspan="5" class="empty-msg">No players registered yet</td>
             </tr>
           </tbody>
         </table>
@@ -605,6 +656,7 @@
 
   <script src="config.js"></script>
   <script src="mode.js"></script>
+  <script src="shuffled.js"></script>
   <script src="app.js"></script>
 </body>
 

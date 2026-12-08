@@ -433,7 +433,7 @@ modeEl("reshuffle-btn").addEventListener("click", async () => {
   btn.disabled = true;
   setInlineFeedback("reshuffle-feedback", "", "");
   try {
-    const resp = await fetch(API_BASE_URL + "/heat/reshuffle", {
+    const resp = await fetchRetryOnBusy(API_BASE_URL + "/heat/reshuffle", {
       method: "POST",
       headers: { "X-Admin-Token": adminToken },
     });

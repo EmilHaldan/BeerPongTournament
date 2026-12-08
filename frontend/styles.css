@@ -2677,9 +2677,9 @@ body[data-mode="shuffled"] #players-body tr.player-inactive {
 }
 
 /* Hover only where there is a real pointer (a tap would leave :hover stuck on touch)
-   and never on a blocked button. Both states darken the ground, so the label contrast
-   can only improve: white on --accent-strong stays above AA, and so does the light
-   label on the withdraw button's --surface2. */
+   and never on a blocked button. brightness() dims the label together with the ground, so
+   contrast dips a little instead of improving (white on --accent-strong 5.4:1 -> 5.0:1,
+   white on the withdraw button's --surface2 12.5:1 -> 10.4:1); both stay above AA (4.5:1). */
 @media (hover: hover) {
   .vote-btn:not([aria-disabled="true"]):hover {
     filter: brightness(0.88);

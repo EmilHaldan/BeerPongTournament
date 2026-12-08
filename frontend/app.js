@@ -1269,6 +1269,10 @@ document.getElementById("start-next-heat-btn").addEventListener("click", async (
     // when to flip it off. renderHeatInfo will auto-uncheck it once the
     // server reports wrap_up_allowed=false.
   } catch (err) {
+    if (isStateChangedMessage(err.message)) {
+      reloadAfterStateChange("Could not setup next heat");
+      return;
+    }
     showError("Could not setup next heat: " + err.message);
   }
 });
@@ -1349,6 +1353,10 @@ if (startKnockoutBtn) {
       updateAdminHeat(data.current_heat);
       loadLeaderboard();
     } catch (err) {
+      if (isStateChangedMessage(err.message)) {
+        reloadAfterStateChange("Could not start knockout");
+        return;
+      }
       showError("Could not start knockout: " + err.message);
     }
   });

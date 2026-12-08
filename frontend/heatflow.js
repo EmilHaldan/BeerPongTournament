@@ -289,6 +289,27 @@ const SERVER_BUSY_MESSAGE = "The server is busy right now. Please try again in a
 const SERVER_UNREACHABLE_MESSAGE =
   "Could not reach the server. Check your connection and try again.";
 
+// The server answers 400 "... changed while this was being applied. Reload and retry." (or
+// "The bracket has already moved on. Reload the page.") when a score or another admin
+// action landed while Start Knockout / Setup Next Heat was being applied. Nothing was
+// written, so the right reaction is to reload what the page shows and ask for a retry.
+const STATE_CHANGED_PATTERN = /changed while this was being applied|already moved on/i;
+const STATE_CHANGED_NOTICE =
+  "The tournament changed while this was being applied. The page has been refreshed; " +
+  "check it and try again.";
+
+function isStateChangedMessage(message) {
+  return STATE_CHANGED_PATTERN.test(String(message || ""));
+}
+
+// Reload every view an admin action may have touched, then say so in plain words.
+function reloadAfterStateChange(actionLabel) {
+  loadHeatInfo();
+  loadAdminHeatInfo();
+  loadLeaderboard();
+  showError(`${actionLabel}: ${STATE_CHANGED_NOTICE}`);
+}
+
 // How long to wait before the one retry: the server's Retry-After (seconds) when the
 // browser lets us read it, otherwise one second. Bounded so a bad header cannot stall.
 function busyRetryDelayMs(resp) {

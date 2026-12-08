@@ -75,7 +75,7 @@ The `state` Cosmos container persists the current heat, stored matchups, timer s
 cd backend
 just install        # uv sync
 just run            # uvicorn on :8000 (auto-reload)
-just test           # pytest (425 tests)
+just test           # pytest (430 tests)
 just typecheck      # basedpyright (standard mode, not strict)
 just lint           # ruff
 just check          # lint + typecheck + test

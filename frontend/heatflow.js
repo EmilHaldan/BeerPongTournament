@@ -293,6 +293,8 @@ const SERVER_UNREACHABLE_MESSAGE =
 // "The bracket has already moved on. Reload the page.") when a score or another admin
 // action landed while Start Knockout / Setup Next Heat was being applied. Nothing was
 // written, so the right reaction is to reload what the page shows and ask for a retry.
+// Keep in sync with CHANGED_MESSAGE and ALREADY_MOVED_ON_MESSAGE in
+// backend/src/beerpong_api/dal/knockout.py (pinned by test_shuffled_knockout_edges.py).
 const STATE_CHANGED_PATTERN = /changed while this was being applied|already moved on/i;
 const STATE_CHANGED_NOTICE =
   "The tournament changed while this was being applied. The page has been refreshed; " +

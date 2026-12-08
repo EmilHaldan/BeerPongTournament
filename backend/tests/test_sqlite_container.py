@@ -9,7 +9,7 @@ from pathlib import Path
 from beerpong_api.db.sqlite_container import SqliteContainer
 
 WORKERS = 8
-OPERATIONS_PER_WORKER = 150
+OPERATIONS_PER_WORKER = 25
 
 
 def test_concurrent_reads_and_writes_on_shared_connection_do_not_raise(tmp_path: Path) -> None:

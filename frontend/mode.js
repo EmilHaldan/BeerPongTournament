@@ -39,8 +39,16 @@ async function readErrorMessage(resp) {
 
 function paintMode(mode) {
   document.body.dataset.mode = mode;
+  delete document.body.dataset.labelsNeutral;
   document.querySelectorAll("[data-label-fixed]").forEach((el) => {
     el.textContent = mode === MODE_SHUFFLED ? el.dataset.labelShuffled : el.dataset.labelFixed;
+  });
+
+  // The hidden team pickers must not block submit in shuffled mode (a required
+  // control that is display:none cannot be focused, so the browser would refuse
+  // to submit with no visible message).
+  document.querySelectorAll("#match-form select[name$='_name']").forEach((el) => {
+    el.required = mode === MODE_FIXED;
   });
 
   const switchBtn = document.getElementById("mode-switch");
@@ -60,6 +68,18 @@ function paintMode(mode) {
   }
 }
 
+// The first /heat sync failed (server down, offline): the mode-dependent labels
+// would stay blank forever, so give them a neutral wording until a sync lands.
+const NEUTRAL_TAB_LABEL = "Roster";
+
+function showNeutralLabels() {
+  if (currentMode !== null || document.body.dataset.mode !== "unknown") return;
+  document.body.dataset.labelsNeutral = "true";
+  document.querySelectorAll("[data-label-fixed]").forEach((el) => {
+    el.textContent = NEUTRAL_TAB_LABEL;
+  });
+}
+
 // Prime from the last known mode so the Teams/Players label doesn't flicker
 // on reload. The first /heat response corrects it if the cache is stale.
 (() => {
@@ -73,6 +93,7 @@ function paintMode(mode) {
 
 // Called with every HeatInfo the app receives (polls and admin responses).
 function syncMode(heatInfo) {
+  noteHeatSettings(heatInfo);
   const next = heatInfo && heatInfo.mode;
   if (!isValidMode(next) || next === currentMode) return;
   const previous = currentMode;
@@ -95,6 +116,7 @@ function onModeChanged(next) {
     showError(`Tournament mode was changed to ${MODE_LABELS[next]} from another device.`);
   }
   setTeamsTabView("players");
+  resetShuffledState();
   loadTeamsAndPlayers();
   loadMatches();
   loadLeaderboard();
@@ -115,6 +137,7 @@ setInterval(async () => {
     syncMode(await resp.json());
   } catch (err) {
     console.warn("Mode check failed:", err);
+    showNeutralLabels();
   }
 }, MODE_WATCH_INTERVAL_MS);
 
@@ -232,7 +255,12 @@ function handleModeModalFocusIn(e) {
 
 function openModeModal() {
   if (!isValidMode(currentMode)) return;
-  modeModalOpener = document.activeElement;
+  // Safari/iOS does not focus a tapped button, so activeElement can be <body>
+  // (or <html>). That is "no opener": closing falls back to #mode-switch.
+  const opener = document.activeElement;
+  const isRealOpener =
+    opener && opener !== document.body && opener !== document.documentElement;
+  modeModalOpener = isRealOpener ? opener : null;
   modeModalTarget = currentMode === MODE_FIXED ? MODE_SHUFFLED : MODE_FIXED;
   const label = MODE_LABELS[modeModalTarget];
   modeEl("mode-modal-title").textContent = `Switch to ${label}?`;

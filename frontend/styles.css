@@ -10,6 +10,8 @@
   --text-muted: #a0a0b0;
   --success: #2ecc71;
   --error: #e74c3c;
+  /* --error on --surface is 4.16:1; error *text* needs AA (4.5:1). 6.96:1 here. */
+  --error-text: #ff8a80;
   --radius: 8px;
 }
 
@@ -611,10 +613,11 @@ tbody tr:hover {
 }
 
 .matchup-card {
+  --card-pad-y: 0.8rem;
+  --card-pad-x: 1.2rem;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 1rem;
+  flex-direction: column;
+  align-items: stretch;
   background:
     linear-gradient(
       to right,
@@ -631,10 +634,31 @@ tbody tr:hover {
     var(--bg);
   border: 2px solid var(--surface2);
   border-radius: var(--radius);
-  padding: 0.8rem 1.2rem;
   position: relative;
   overflow: hidden;
+}
+
+/* The card's header is a real <button> (aria-expanded + aria-controls); the
+   stats panel below it is its sibling, so the panel's content keeps its own
+   semantics and can be hidden from assistive tech while collapsed. */
+.matchup-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  width: 100%;
+  padding: var(--card-pad-y) var(--card-pad-x);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
   cursor: pointer;
+}
+
+.matchup-toggle:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: -3px;
 }
 
 .matchup-team {
@@ -643,53 +667,69 @@ tbody tr:hover {
   min-width: 0;
 }
 
-/* Expanding matchup card — click to reveal per-team cup stats.
+/* Expanding matchup card: click the header to reveal the stats panel.
    Uses ``max-height`` for the growth animation (smooth on every browser;
    the grid-template-rows trick was jittery at start). Sigmoid-ish timing
-   on the height change; plain opacity fade on the text so it doesn't
-   "fold out" line by line — the whole block fades as a unit. */
-.matchup-card .matchup-members {
+   on the height change; plain opacity fade on the content so it doesn't
+   "fold out" line by line: the whole block fades as a unit. While collapsed
+   the panel is also ``visibility: hidden`` (applied after the fade-out), so it
+   is out of the accessibility tree and the tab order, which ``opacity`` and
+   ``max-height`` alone would not do. */
+.matchup-panel {
   max-height: 0;
   overflow: hidden;
   opacity: 0;
+  visibility: hidden;
+  margin: 0 var(--card-pad-x);
+  transition:
+    max-height 0.45s cubic-bezier(0.45, 0.05, 0.55, 0.95),
+    margin 0.45s cubic-bezier(0.45, 0.05, 0.55, 0.95),
+    opacity 1s ease,
+    visibility 0s linear 1s;
+}
+
+.matchup-card[data-expanded="true"] .matchup-panel {
+  max-height: 28rem;
+  margin-bottom: var(--card-pad-y);
+  opacity: 1;
+  visibility: visible;
+  transition:
+    max-height 0.45s cubic-bezier(0.45, 0.05, 0.55, 0.95),
+    margin 0.45s cubic-bezier(0.45, 0.05, 0.55, 0.95),
+    opacity 1s ease,
+    visibility 0s linear 0s;
+}
+
+/* Fixed mode: per-team members + cup stats, one column per team. */
+.fixed-panel {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  text-align: center;
+}
+
+.matchup-card[data-expanded="true"] .fixed-panel {
+  max-height: 14rem;
+}
+
+.matchup-team-detail {
+  min-width: 0;
+}
+
+.matchup-members {
   color: var(--text-muted);
   font-size: 0.8rem;
   line-height: 1.3;
-  margin-top: 0;
   font-style: italic;
-  transition:
-    max-height 0.45s cubic-bezier(0.45, 0.05, 0.55, 0.95),
-    margin-top 0.45s cubic-bezier(0.45, 0.05, 0.55, 0.95),
-    opacity 1s ease;
-}
-
-.matchup-card[data-expanded="true"] .matchup-members {
-  max-height: 6rem;
-  margin-top: 0.2rem;
   padding-bottom: 0.4rem;
-  border-bottom: 1px solid var(--text-muted);
   margin-bottom: 0.3rem;
-  opacity: 1;
+  border-bottom: 1px solid var(--text-muted);
 }
 
-.matchup-card .matchup-team-stats {
-  max-height: 0;
-  overflow: hidden;
-  opacity: 0;
+.matchup-team-stats {
   color: var(--text-muted);
   font-size: 0.85rem;
   line-height: 1.35;
-  margin-top: 0;
-  transition:
-    max-height 0.45s cubic-bezier(0.45, 0.05, 0.55, 0.95),
-    margin-top 0.45s cubic-bezier(0.45, 0.05, 0.55, 0.95),
-    opacity 1s ease;
-}
-
-.matchup-card[data-expanded="true"] .matchup-team-stats {
-  max-height: 8rem;
-  margin-top: 0.35rem;
-  opacity: 1;
 }
 
 .matchup-name-row {
@@ -789,6 +829,7 @@ tbody tr:hover {
   background-repeat: no-repeat;
   background-position: center 30%;
   background-size: 18px 18px;
+  pointer-events: none;
 }
 
 .matchup-card.winner-left::before {
@@ -900,8 +941,12 @@ tbody tr:hover {
   }
 
   .matchup-card {
+    --card-pad-y: 0.6rem;
+    --card-pad-x: 0.7rem;
+  }
+
+  .matchup-toggle {
     gap: 0.4rem;
-    padding: 0.6rem 0.7rem;
   }
 
   .matchup-name {
@@ -1719,6 +1764,32 @@ body[data-mode="unknown"] [data-label-fixed] {
   visibility: hidden;
 }
 
+/* The first /heat sync failed: show the neutral label instead of a blank tab. */
+body[data-mode="unknown"][data-labels-neutral] [data-label-fixed] {
+  visibility: visible;
+}
+
+/* Scoreboard while the mode is still unknown: both tables are hidden, say why. */
+.mode-unknown-only {
+  display: none;
+  padding: 2rem 1rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+body[data-mode="unknown"] .mode-unknown-only.when-connecting {
+  display: block;
+}
+
+body[data-mode="unknown"][data-labels-neutral] .mode-unknown-only.when-connecting,
+body[data-mode="unknown"]:not([data-labels-neutral]) .mode-unknown-only.when-failed {
+  display: none;
+}
+
+body[data-mode="unknown"][data-labels-neutral] .mode-unknown-only.when-failed {
+  display: block;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -1880,7 +1951,7 @@ body[data-mode="unknown"] [data-label-fixed] {
 .field-error {
   font-size: 0.85rem;
   font-weight: 600;
-  color: var(--error);
+  color: var(--error-text);
 }
 
 .form-group input[aria-invalid="true"] {
@@ -2002,5 +2073,539 @@ body[data-mode="unknown"] [data-label-fixed] {
 
   .active-players-list {
     grid-template-columns: 1fr;
+  }
+}
+
+
+/* ── Shuffled Teams UI (heat tiles, next heat, register, scoreboard) ──── */
+
+.heat-hint,
+.table-note,
+.self-hint {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  text-align: center;
+}
+
+.heat-hint {
+  margin: -0.5rem 0 0.75rem;
+}
+
+.self-hint {
+  margin: -0.5rem 0 1rem;
+}
+
+.table-note {
+  margin: -0.5rem 0 1rem;
+  line-height: 1.4;
+}
+
+/* Player names in every shuffled view; the highlight class does the colouring. */
+.amp {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+/* Heat tile: one table, two teams of two. Same card as the fixed matchups;
+   the stats panel is a second row that grows with the existing sigmoid. */
+.matchup-card.shuffled-tile {
+  gap: 0;
+}
+
+.tile-main {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+}
+
+.tile-players {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.05rem;
+}
+
+.tile-player {
+  font-size: 1.15rem;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.tile-players .amp {
+  font-size: 0.8rem;
+  line-height: 1;
+}
+
+.tile-table {
+  padding: 0.15rem 0.6rem;
+  border: 1px solid var(--text-muted);
+  border-radius: 999px;
+  background: rgba(15, 52, 96, 0.85);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.matchup-card.shuffled-tile.winner-left::before,
+.matchup-card.shuffled-tile.winner-right::after {
+  height: 6.2rem;
+}
+
+.tile-stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+}
+
+.tile-stats-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.stat-card {
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--surface2);
+  border-radius: var(--radius);
+  background: rgba(26, 26, 46, 0.78);
+}
+
+.stat-card-name {
+  margin-bottom: 0.25rem;
+  font-size: 0.9rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.stat-card dl {
+  margin: 0;
+}
+
+.stat-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.stat-row dt {
+  color: var(--text-muted);
+}
+
+.stat-row dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-note {
+  margin-bottom: 0.4rem;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.stats-note-error {
+  color: var(--error-text);
+}
+
+/* Next heat: a forecast, so dashed (not final) and quieter than the tiles. */
+.heat-next {
+  margin-top: 1.5rem;
+  padding: 0.9rem 1rem;
+  background: var(--surface);
+  border: 1px dashed var(--text-muted);
+  border-radius: var(--radius);
+}
+
+.heat-next-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  margin-bottom: 0.7rem;
+}
+
+.heat-next h3 {
+  font-size: 0.95rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.heat-next-flag {
+  padding: 0.1rem 0.6rem;
+  border: 1px solid var(--text-muted);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-style: italic;
+}
+
+.next-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  list-style: none;
+}
+
+.next-tile {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 0.15rem 0.75rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.next-table {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.next-teams {
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.next-vs {
+  margin: 0 0.3rem;
+  color: var(--accent);
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.next-sitting {
+  margin-top: 0.7rem;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.next-sitting .pname,
+.next-sitting .next-team {
+  color: var(--text);
+}
+
+.next-sitting .team-highlight-text {
+  color: var(--success);
+}
+
+/* Register Score: table picker + the four names. */
+.table-picker {
+  min-width: 0;
+  margin: 0 0 1rem;
+  padding: 0;
+  border: 0;
+}
+
+.table-picker legend {
+  margin-bottom: 0.4rem;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.table-picker-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.table-option {
+  position: relative;
+  display: flex;
+  flex: 1 1 7rem;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.1rem;
+  min-height: 3.2rem;
+  padding: 0.5rem 0.8rem;
+  border: 2px solid var(--surface2);
+  border-radius: var(--radius);
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.table-option input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.table-option:has(input:checked) {
+  border-color: var(--accent);
+  background: rgba(233, 69, 96, 0.16);
+}
+
+.table-option:has(input:focus-visible) {
+  outline: 3px solid var(--text);
+  outline-offset: 2px;
+}
+
+/* Scored tables read as unavailable through colour tokens, not opacity: dimming
+   the whole label dropped the "Scored" text below AA (about 3.1:1). Muted text on
+   --bg is about 6.6:1. */
+.table-option.is-scored {
+  border-style: dashed;
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.table-option.is-scored input {
+  cursor: not-allowed;
+}
+
+.table-option-name {
+  font-weight: 700;
+}
+
+.table-option-meta {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.lineup-group {
+  gap: 0.3rem;
+}
+
+.lineup-label {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.lineup-names {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.15rem;
+  min-height: 2.9rem;
+  padding: 0.5rem 0.8rem;
+  border: 2px solid var(--surface2);
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+#register-error {
+  margin-top: 1rem;
+  border: 1px solid var(--error);
+  background: rgba(231, 76, 60, 0.16);
+  color: var(--error-text);
+}
+
+#match-submit:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+/* Scoreboard (players) */
+#player-leaderboard-table th,
+#player-leaderboard-table td {
+  text-align: center;
+}
+
+#player-leaderboard-table th:nth-child(2),
+#player-leaderboard-table td:nth-child(2) {
+  text-align: left;
+}
+
+#player-leaderboard-table tbody td {
+  height: 3rem;
+  vertical-align: middle;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+#player-leaderboard-table td:not(:nth-child(2)) {
+  font-weight: 700;
+}
+
+#player-leaderboard-table .player-cell {
+  overflow-wrap: anywhere;
+}
+
+/* APPG is what the table is ranked by: give its column a quiet emphasis. */
+#player-leaderboard-table .appg-cell {
+  background: rgba(233, 69, 96, 0.1);
+}
+
+/* Inactive rows are dimmed with the muted text token (about 6.6:1 on --bg),
+   not opacity: 0.55 opacity pushed the "Inactive" tag down to about 2.9:1. */
+#player-leaderboard-table tr.is-inactive td {
+  color: var(--text-muted);
+}
+
+.inactive-tag {
+  display: block;
+  width: fit-content;
+  margin-top: 0.1rem;
+  padding: 0 0.4rem;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+/* Match history: team cells hold two names and may wrap. */
+body[data-mode="shuffled"] #matches-table td:nth-child(1),
+body[data-mode="shuffled"] #matches-table td:nth-child(3) {
+  white-space: normal;
+  line-height: 1.3;
+}
+
+.cell-sub {
+  display: block;
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-weight: 400;
+  letter-spacing: 0.03em;
+}
+
+/* Players tab: active state is a shuffled-mode concern, unassigned a fixed one. */
+body[data-mode="shuffled"] #players-body tr.player-unassigned {
+  opacity: 1;
+}
+
+body[data-mode="shuffled"] #players-body tr.player-inactive {
+  opacity: 0.6;
+}
+
+.status-pill {
+  display: inline-block;
+  padding: 0.1rem 0.6rem;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.status-pill.is-active {
+  color: var(--success);
+}
+
+.status-pill.is-inactive {
+  color: var(--text-muted);
+}
+
+.player-check:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: 2px;
+}
+
+@media (max-width: 500px) {
+  .tile-main {
+    gap: 0.4rem;
+  }
+
+  .tile-player {
+    font-size: 0.98rem;
+  }
+
+  .tile-table {
+    font-size: 0.7rem;
+  }
+
+  .tile-stats-grid {
+    gap: 0.35rem;
+  }
+
+  .stat-card {
+    padding: 0.4rem 0.4rem;
+  }
+
+  .heat-next {
+    padding: 0.8rem 0.7rem;
+  }
+
+  .next-tile {
+    grid-template-columns: 1fr;
+  }
+
+  .lineup-names {
+    font-size: 1rem;
+  }
+
+  #player-leaderboard-table {
+    table-layout: fixed;
+    width: 100%;
+  }
+
+  #player-leaderboard-table th,
+  #player-leaderboard-table td {
+    padding: 0.4rem 0.15rem;
+    font-size: 0.875rem;
+  }
+
+  #player-leaderboard-table thead th {
+    font-size: 0.7rem;
+    letter-spacing: 0.01em;
+  }
+
+  #player-leaderboard-table th:nth-child(1),
+  #player-leaderboard-table td:nth-child(1) {
+    width: 9%;
+  }
+
+  #player-leaderboard-table th:nth-child(2),
+  #player-leaderboard-table td:nth-child(2) {
+    width: 29%;
+    padding-left: 0.3rem;
+  }
+
+  #player-leaderboard-table th:nth-child(3),
+  #player-leaderboard-table td:nth-child(3) {
+    width: 12%;
+  }
+
+  #player-leaderboard-table th:nth-child(4),
+  #player-leaderboard-table td:nth-child(4),
+  #player-leaderboard-table th:nth-child(5),
+  #player-leaderboard-table td:nth-child(5) {
+    width: 8%;
+  }
+
+  #player-leaderboard-table th:nth-child(6),
+  #player-leaderboard-table td:nth-child(6) {
+    width: 14%;
+  }
+
+  #player-leaderboard-table th:nth-child(7),
+  #player-leaderboard-table td:nth-child(7) {
+    width: 12%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .matchup-panel,
+  .heat-display::before {
+    transition: none;
+  }
+
+  .heat-timer.timer-expired,
+  .heat-timer.timer-countdown {
+    animation: none;
   }
 }

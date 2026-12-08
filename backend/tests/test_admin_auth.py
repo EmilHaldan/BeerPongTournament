@@ -1,8 +1,10 @@
 """Every admin route answers a missing or wrong ``X-Admin-Token`` with 403.
 
 The routes are enumerated from the router (anything depending on ``require_admin``), so a
-new admin route is covered automatically and a route that forgets the dependency is caught
-by the guard tests below.
+new admin route is covered automatically. The router is also deny-by-default: every route
+must be listed either in ``_PUBLIC_ROUTES`` or as an admin route, so a new route that
+forgets the dependency fails ``test_every_route_is_deliberately_public_or_admin`` until it
+is classified on purpose, and a public route that becomes admin-only fails the same test.
 """
 
 from __future__ import annotations
@@ -51,6 +53,21 @@ _EXPECTED_ADMIN_ROUTES = {
     ("POST", "/players/{player_id}/active"),
 }
 
+# Routes that are deliberately open to everyone. Adding a route to the app without
+# classifying it here (public) or giving it ``require_admin`` fails the guard test.
+_PUBLIC_ROUTES = {
+    ("GET", "/health"),
+    ("GET", "/heat"),
+    ("POST", "/heat/vote"),
+    ("GET", "/matches"),
+    ("POST", "/matches"),
+    ("GET", "/players"),
+    ("GET", "/teams"),
+    ("GET", "/teams/names"),
+    ("GET", "/leaderboard"),
+    ("GET", "/leaderboard/players"),
+}
+
 
 def _api_routes() -> list[APIRoute]:
     return [route for route in app.routes if isinstance(route, APIRoute)]
@@ -77,6 +94,28 @@ def test_admin_route_enumeration_covers_every_expected_route() -> None:
     enumerated = set(_admin_routes())
 
     assert enumerated >= _EXPECTED_ADMIN_ROUTES
+
+
+def test_every_route_is_deliberately_public_or_admin() -> None:
+    all_routes = {
+        (method, route.path)
+        for route in _api_routes()
+        for method in route.methods - _IGNORED_METHODS
+    }
+
+    assert all_routes == _PUBLIC_ROUTES | set(_admin_routes())
+
+
+def test_public_routes_do_not_depend_on_require_admin() -> None:
+    gated_public = [
+        (method, route.path)
+        for route in _api_routes()
+        if _uses_require_admin(route)
+        for method in route.methods - _IGNORED_METHODS
+        if (method, route.path) in _PUBLIC_ROUTES
+    ]
+
+    assert gated_public == []
 
 
 def test_no_route_checks_the_admin_header_outside_require_admin() -> None:

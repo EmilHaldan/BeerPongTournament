@@ -95,7 +95,8 @@ def require_admin(
 
     A missing header is treated the same as a wrong one (403) instead of FastAPI's
     default 422. FastAPI resolves dependencies before validating the request body, so
-    a bad or missing token yields 403 even when the body is malformed.
+    a bad or missing token yields 403 even when the body is well-formed but the wrong
+    shape. Syntactically malformed JSON is rejected with 422 before dependencies run.
     """
     if x_admin_token != get_settings().ADMIN_TOKEN:
         raise HTTPException(status_code=403, detail="Invalid admin token")

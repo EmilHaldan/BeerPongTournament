@@ -32,9 +32,9 @@
     <!-- Scoreboard tab -->
     <section id="tab-scoreboard" class="tab-content">
       <h2>Leaderboard</h2>
-      <!-- Only while the tournament mode is still unknown (first /heat sync pending or failed) -->
-      <p class="mode-unknown-only when-connecting" role="status">Connecting to the server&hellip;</p>
-      <p class="mode-unknown-only when-failed" role="status">Couldn&rsquo;t load the leaderboard yet. Still trying&hellip;</p>
+      <!-- One persistent live region: mode.js swaps its text while the tournament mode is
+           unknown (first /heat sync pending or failed) and empties it once the mode is known. -->
+      <p id="scoreboard-status" class="scoreboard-status" role="status"></p>
       <table id="leaderboard-table" class="fixed-only">
         <thead>
           <tr>
@@ -90,6 +90,30 @@
         </div>
       </div>
       <div id="winner-banner" class="winner-banner hidden"></div>
+
+      <!-- Shuffled mode: the finished heat stays visible while the next one is prepared. -->
+      <section id="heat-cooldown" class="heat-cooldown shuffled-only hidden" aria-label="Next heat countdown">
+        <p id="heat-cooldown-label" class="heat-cooldown-label"></p>
+        <p id="heat-cooldown-time" class="heat-cooldown-time"></p>
+      </section>
+      <!-- Announces the start of a cooldown once; the ticking digits above are not live. -->
+      <p id="heat-cooldown-live" class="sr-only" role="status"></p>
+
+      <!-- Shuffled mode: players vote to start the heat timer. -->
+      <section id="vote-panel" class="vote-panel shuffled-only hidden" aria-label="Vote to start">
+        <div class="vote-row">
+          <button type="button" id="vote-btn" class="btn vote-btn" aria-describedby="vote-hint">Vote to start</button>
+          <p id="vote-count" class="vote-count" role="status"></p>
+        </div>
+        <p id="vote-hint" class="vote-hint"></p>
+        <ul id="vote-voters" class="vote-voters" aria-label="Players who voted"></ul>
+        <div id="vote-need-self" class="vote-notice hidden" role="group" aria-labelledby="vote-need-self-text">
+          <p id="vote-need-self-text">You need to select yourself</p>
+          <button type="button" id="vote-accept-btn" class="btn secondary">Accept</button>
+        </div>
+        <p id="vote-error" class="vote-error" role="alert"></p>
+      </section>
+
       <h2 id="heat-matchups-heading" style="text-align:center; margin: 1.5rem 0 1rem;">Matchups</h2>
       <p class="heat-hint shuffled-only">Tap a table to see how each player is doing.</p>
       <div id="heat-matchups" class="heat-matchups">
@@ -102,7 +126,7 @@
       <section id="heat-next" class="heat-next hidden" aria-labelledby="heat-next-title">
         <div class="heat-next-head">
           <h3 id="heat-next-title">Next heat</h3>
-          <span class="heat-next-flag">Subject to change</span>
+          <span id="heat-next-flag" class="heat-next-flag">Subject to change</span>
         </div>
         <ul id="heat-next-matchups" class="next-list"></ul>
         <p id="heat-next-sitting-out" class="next-sitting hidden"></p>
@@ -297,7 +321,10 @@
             <span>Wrap up game (only teams with fewest games play the next heat)</span>
           </label>
           <div class="admin-knockout-wrap">
-            <button id="start-knockout-btn" class="btn primary">Start Knockout</button>
+            <button id="start-knockout-btn" class="btn primary" aria-describedby="knockout-blocked knockout-warning">Start Knockout</button>
+            <!-- Shuffled mode: why the knockout cannot start, and a non-blocking heads-up. -->
+            <p id="knockout-blocked" class="form-hint knockout-blocked" role="status"></p>
+            <p id="knockout-warning" class="inline-feedback warning" role="status"></p>
           </div>
 
           <!-- Shuffled mode only: reshuffle + per-player active toggles -->
@@ -514,10 +541,14 @@
       <h3>Tournament Format</h3>
       <ul>
         <li>Matches are organised into <strong><span id="rules-heat-minutes">10</span></strong> minute heats</li>
-        <li>There will be 5 minute breaks between heats</li>
-        <li>If the number of teams is uneven, one team sits out each heat. Sitting teams rotate so no one sits two heats in a row</li>
+        <li class="fixed-only">Between heats there is a break while the admin sets up and starts the next heat</li>
+        <li class="shuffled-only">Between heats there is a short break until the next table is ready, then the players vote to start</li>
+        <li class="fixed-only">If the number of teams is uneven, one team sits out each heat. Sitting teams rotate so no one sits two heats in a row</li>
+        <li class="shuffled-only">Teams are shuffled every heat, so you play with different partners</li>
+        <li class="shuffled-only">Players who do not fit on a table sit out that heat, and the ones who have played the fewest games go first</li>
         <li>If a team is not present during a heat, the opponents may begin, and may shoot again 30 seconds after their last shot</li>
         <li>Points are rewarded for each cup hit</li>
+        <li class="shuffled-only">Players are ranked by APPG (average points per game); the top 4 by APPG go on to a 1v1 knockout</li>
         <li>A game is finalised when all cups are hit, or the timer is up</li>
         <li>A player from each team registers the cups hit on a single device</li>
       </ul>
@@ -565,17 +596,23 @@
 
       <h3>Redemption</h3>
       <ul>
-        <li>In SpeedPong, there is NO redemption!</li>
+        <li>In this tournament there is NO redemption!</li>
       </ul>
 
-      <h3>Knockout</h3>
-      <ul>
+      <h3 class="fixed-only">Knockout</h3>
+      <ul class="fixed-only">
         <li>After the regular heats, the admin triggers a top-4 single-elimination bracket</li>
         <li>Seeding: total score, then wins, then alphabetical name</li>
         <li>Semi-finals pair seed 1 vs seed 4 and seed 2 vs seed 3; winners meet in the Finals</li>
         <li>Knockout matches cannot end in a tie &mdash; play sudden death, next team to score advances</li>
         <li>Knockout results are recorded in history but do NOT affect the leaderboard</li>
         <li>Submitting the Finals score auto-freezes the tournament and crowns the champion</li>
+      </ul>
+
+      <h3 class="shuffled-only">1v1 knockout</h3>
+      <ul class="shuffled-only">
+        <li>One player throws both balls &mdash; everything else works as described above</li>
+        <li>Semi-finals, then the Final. A tie is settled by sudden death</li>
       </ul>
     </section>
 
@@ -657,6 +694,7 @@
   <script src="config.js"></script>
   <script src="mode.js"></script>
   <script src="shuffled.js"></script>
+  <script src="heatflow.js"></script>
   <script src="app.js"></script>
 </body>
 

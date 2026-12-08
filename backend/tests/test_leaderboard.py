@@ -1,10 +1,14 @@
 """Tests for the /leaderboard endpoint."""
 
+import pytest
 from fastapi.testclient import TestClient
 
 from beerpong_api.main import app
 
 client = TestClient(app)
+
+# Team-name matches are the Fixed Teams flow (a fresh state is shuffled).
+pytestmark = pytest.mark.usefixtures("fixed_mode")
 
 
 def _post_match(t1: str, t2: str, s1: int, s2: int) -> None:

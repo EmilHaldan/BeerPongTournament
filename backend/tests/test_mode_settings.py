@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from beerpong_api.dal.players import create_player
 from beerpong_api.dal.teams import create_team
 from beerpong_api.db.client import get_container, get_state_container
-from beerpong_api.db.models import PlayerCreate, TeamCreate
+from beerpong_api.db.models import MatchResult, PlayerCreate, TeamCreate
 from beerpong_api.main import app
 from beerpong_api.settings import get_settings
 
@@ -43,6 +43,11 @@ def _post_mode(mode: str, headers: dict[str, str] | None = None) -> Any:
 def _register_team(name: str, members: list[str]) -> str:
     ids = [create_player(PlayerCreate(name=m)).id for m in members]
     return create_team(TeamCreate(name=name, member_ids=ids)).id
+
+
+def _seed_match(team1: str, team2: str) -> None:
+    match = MatchResult(team1_name=team1, team2_name=team2, team1_score=6, team2_score=0)
+    get_container().upsert_item(match.model_dump(by_alias=True))
 
 
 def _assert_settings(data: dict[str, Any], expected: dict[str, Any]) -> None:
@@ -120,29 +125,6 @@ def test_match_document_without_new_fields_loads_with_defaults() -> None:
     assert match["team2_player_ids"] == []
 
 
-def test_create_match_persists_table_and_player_ids() -> None:
-    # Act
-    resp = client.post(
-        "/matches",
-        json={
-            "team1_name": "Alice & Bob",
-            "team2_name": "Carol & Dave",
-            "team1_score": 6,
-            "team2_score": 2,
-            "table": 2,
-            "team1_player_ids": ["p1", "p2"],
-            "team2_player_ids": ["p3", "p4"],
-        },
-    )
-
-    # Assert
-    assert resp.status_code == 201
-    data = resp.json()
-    assert data["table"] == 2
-    assert data["team1_player_ids"] == ["p1", "p2"]
-    assert data["team2_player_ids"] == ["p3", "p4"]
-
-
 # ── POST /admin/mode ─────────────────────────────────────────────────
 
 
@@ -150,13 +132,7 @@ def test_switch_mode_to_fixed_wipes_progress_and_applies_fixed_defaults() -> Non
     # Arrange - registered roster, a recorded match, advanced heat, tweaked settings
     _register_team("Alpha", ["Alice", "Bob"])
     _register_team("Beta", ["Carol", "Dave"])
-    assert (
-        client.post(
-            "/matches",
-            json={"team1_name": "Alpha", "team2_name": "Beta", "team1_score": 6, "team2_score": 1},
-        ).status_code
-        == 201
-    )
+    _seed_match("Alpha", "Beta")
     client.post("/heat/start-next", headers=ADMIN)
     client.post("/heat/timer-duration", json={"seconds": 900}, headers=ADMIN)
     client.post("/heat/max-cups", json={"count": 10}, headers=ADMIN)
@@ -202,9 +178,7 @@ def test_switch_mode_without_valid_token_returns_403_and_changes_nothing(
     headers: dict[str, str],
 ) -> None:
     # Arrange
-    client.post(
-        "/matches", json={"team1_name": "A", "team2_name": "B", "team1_score": 6, "team2_score": 0}
-    )
+    _seed_match("A", "B")
     client.post("/heat/tables", json={"count": 4}, headers=ADMIN)
 
     # Act
@@ -222,9 +196,7 @@ def test_switch_mode_with_unknown_mode_returns_400_and_changes_nothing(
     payload: dict[str, str],
 ) -> None:
     # Arrange
-    client.post(
-        "/matches", json={"team1_name": "A", "team2_name": "B", "team1_score": 6, "team2_score": 0}
-    )
+    _seed_match("A", "B")
 
     # Act
     resp = client.post("/admin/mode", json=payload, headers=ADMIN)

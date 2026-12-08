@@ -42,6 +42,8 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # Date is not CORS-safelisted; the frontend reads it as the server clock for the cooldown.
+    expose_headers=["Date"],
 )
 
 app.include_router(router)

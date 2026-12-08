@@ -10,8 +10,15 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
+from beerpong_api.dal import shuffle
+from beerpong_api.dal.heat_schedule import (
+    advance_shuffled,
+    build_shuffled_view,
+    ensure_forecast,
+)
 from beerpong_api.dal.leaderboard import compute_leaderboard
 from beerpong_api.dal.matches import list_matches, reset_matches
+from beerpong_api.dal.players import list_players
 from beerpong_api.dal.teams import get_active_team_names
 from beerpong_api.db.client import get_state_container
 from beerpong_api.db.models import (
@@ -25,6 +32,7 @@ from beerpong_api.db.models import (
     HeatMatchup,
     HeatState,
     LeaderboardEntry,
+    MatchResult,
     TournamentMode,
 )
 
@@ -87,6 +95,7 @@ def _circle_method_round(teams: list[str], round_index: int) -> list[tuple[str, 
 
 def _compute_round_robin_state(
     team_names: list[str],
+    matches: list[MatchResult] | None = None,
 ) -> tuple[int, set[tuple[str, str]], set[tuple[str, str]]]:
     """Derive the current round-robin cycle and which pairs have been played.
 
@@ -94,7 +103,7 @@ def _compute_round_robin_state(
     Cycle is 1-indexed.  A cycle is complete when every possible pair has
     played at least ``cycle`` times.
     """
-    matches = list_matches()
+    matches = list_matches() if matches is None else matches
     all_possible: set[tuple[str, str]] = set()
     for i, t1 in enumerate(team_names):
         for t2 in team_names[i + 1 :]:
@@ -116,7 +125,9 @@ def _compute_round_robin_state(
     return (cycle, played_this_cycle, all_possible)
 
 
-def generate_matchups(last_heat: bool = False) -> tuple[list[HeatMatchup], list[str]]:
+def generate_matchups(
+    last_heat: bool = False, matches: list[MatchResult] | None = None
+) -> tuple[list[HeatMatchup], list[str]]:
     """Generate matchups for the next round and a sit-out list.
 
     Two scheduling paths are supported:
@@ -134,8 +145,11 @@ def generate_matchups(last_heat: bool = False) -> tuple[list[HeatMatchup], list[
 
     Returns a tuple ``(matchups, sitting_out)`` where ``sitting_out`` is the
     list of team names that should not play this heat (sorted alphabetically).
+
+    ``matches`` overrides the stored match history (used by the next-heat
+    forecast dry run); by default every stored match counts.
     """
-    leaderboard = compute_leaderboard()
+    leaderboard = compute_leaderboard(matches)
     all_team_names = sorted(get_active_team_names())
     n = len(all_team_names)
 
@@ -164,16 +178,17 @@ def generate_matchups(last_heat: bool = False) -> tuple[list[HeatMatchup], list[
     if constrained or odd:
         return _generate_balance_matchups(all_team_names, leaderboard, score_map, tables)
 
-    return (_generate_round_robin_matchups(all_team_names, leaderboard, score_map), [])
+    return (_generate_round_robin_matchups(all_team_names, leaderboard, score_map, matches), [])
 
 
 def _generate_round_robin_matchups(
     all_team_names: list[str],
     leaderboard: list[LeaderboardEntry],
     score_map: dict[str, int],
+    matches: list[MatchResult] | None = None,
 ) -> list[HeatMatchup]:
     """Pure round-robin pairings via the circle method, with cycle detection."""
-    cycle, played_this_cycle, all_possible = _compute_round_robin_state(all_team_names)
+    cycle, played_this_cycle, all_possible = _compute_round_robin_state(all_team_names, matches)
     remaining = all_possible - played_this_cycle
 
     if not remaining:
@@ -340,15 +355,78 @@ def _get_heat_matches(heat_number: int) -> dict[tuple[str, str], tuple[int, int]
     return result
 
 
+def _make_heat_info(
+    state: HeatState,
+    *,
+    matchups: list[HeatMatchup],
+    teams_recorded: list[str],
+    teams_not_recorded: list[str],
+    teams_sitting_out: list[str],
+    wrap_up_allowed: bool = False,
+    knockout_allowed: bool = False,
+    sitting_out_player_ids: list[str] | None = None,
+    next_sitting_out: list[str] | None = None,
+    next_sitting_out_player_ids: list[str] | None = None,
+) -> HeatInfo:
+    """Assemble the API view; the single place the shared HeatInfo fields are set."""
+    return HeatInfo(
+        current_heat=state.current_heat,
+        matchups=matchups,
+        teams_recorded=teams_recorded,
+        teams_not_recorded=teams_not_recorded,
+        teams_sitting_out=teams_sitting_out,
+        timer_duration=state.timer_duration,
+        timer_started_at=state.heat_timer_started_at,
+        tables=state.tables,
+        max_cups=state.max_cups,
+        mode=state.mode,
+        appg_min_games=state.appg_min_games,
+        vote_threshold_pct=state.vote_threshold_pct,
+        phase=state.phase,
+        knockout_seeds=list(state.knockout_seeds),
+        frozen=state.frozen,
+        wrap_up_allowed=wrap_up_allowed,
+        knockout_allowed=knockout_allowed,
+        sitting_out_player_ids=sitting_out_player_ids or [],
+        next_matchups=list(state.next_matchups),
+        next_sitting_out=(
+            list(state.next_sitting_out) if next_sitting_out is None else next_sitting_out
+        ),
+        next_sitting_out_player_ids=next_sitting_out_player_ids or [],
+    )
+
+
 def get_heat_info() -> HeatInfo:
-    """Return the current heat number, matchups with recorded status, and team lists.
+    """Return the current heat number, matchups with recorded status, and sit-outs.
+
+    Both modes also carry the persisted next-heat forecast. Shuffled mode reads
+    the stored per-table lineup (generated once, never re-rolled); fixed mode
+    uses the team scheduler below.
+    """
+    state = _get_heat_state()
+    if state.mode == "shuffled":
+        view = build_shuffled_view(state)
+        return _make_heat_info(
+            view.state,
+            matchups=view.matchups,
+            teams_recorded=view.teams_recorded,
+            teams_not_recorded=view.teams_not_recorded,
+            teams_sitting_out=view.sitting_out,
+            sitting_out_player_ids=view.sitting_out_player_ids,
+            next_sitting_out=view.next_sitting_out,
+            next_sitting_out_player_ids=view.next_sitting_out_player_ids,
+        )
+    return _get_fixed_heat_info(state)
+
+
+def _get_fixed_heat_info(state: HeatState) -> HeatInfo:
+    """Fixed-teams view of the current heat.
 
     Recorded matches for the heat always take priority. If stored matchup
     pairings have gone stale (e.g. heat was set back after results changed
     the standings), recorded matches are still shown correctly without
     duplicating teams.
     """
-    state = _get_heat_state()
     current = state.current_heat
     heat_matches = _get_heat_matches(current)
 
@@ -479,22 +557,12 @@ def get_heat_info() -> HeatInfo:
         get_active_team_names(), leaderboard, state.tables, state.phase
     )
 
-    return HeatInfo(
-        current_heat=current,
+    return _make_heat_info(
+        ensure_forecast(state),
         matchups=enriched,
         teams_recorded=sorted(teams_recorded),
         teams_not_recorded=sorted(teams_not_recorded),
         teams_sitting_out=teams_sitting_out,
-        timer_duration=state.timer_duration,
-        timer_started_at=state.heat_timer_started_at,
-        tables=state.tables,
-        max_cups=state.max_cups,
-        mode=state.mode,
-        appg_min_games=state.appg_min_games,
-        vote_threshold_pct=state.vote_threshold_pct,
-        phase=state.phase,
-        knockout_seeds=list(state.knockout_seeds),
-        frozen=state.frozen,
         wrap_up_allowed=wrap_up_allowed,
         knockout_allowed=knockout_allowed,
     )
@@ -550,6 +618,11 @@ def advance_heat(last_heat: bool = False) -> HeatInfo:
         return _advance_to_finals(state)
     if state.phase in {"finals", "complete"}:
         raise ValueError("Tournament bracket is already at the final stage")
+
+    if state.mode == "shuffled":
+        # Promotes the stored forecast when its inputs are unchanged (see heat_schedule).
+        advance_shuffled(state)
+        return get_heat_info()
 
     state.current_heat += 1
     matchups, sitting = generate_matchups(last_heat=last_heat)
@@ -707,6 +780,9 @@ def reset_tournament() -> HeatInfo:
     state.current_heat = 1
     state.stored_matchups = []
     state.sitting_out = []
+    state.next_matchups = []
+    state.next_sitting_out = []
+    state.forecast_key = None
     state.heat_timer_started_at = None
     state.phase = "regular"
     state.knockout_seeds = []
@@ -731,7 +807,11 @@ def set_heat(heat_number: int) -> HeatInfo:
         state.knockout_seeds = []
         state.frozen = False
     state.current_heat = heat_number
-    matchups, sitting = generate_matchups()
+    if state.mode == "shuffled":
+        schedule = shuffle.generate_lineup(state, list_players(), list_matches())
+        matchups, sitting = schedule.matchups, schedule.sitting_out
+    else:
+        matchups, sitting = generate_matchups()
     state.stored_matchups = matchups
     state.sitting_out = sitting
     state.heat_timer_started_at = None

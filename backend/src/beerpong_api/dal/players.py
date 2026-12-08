@@ -166,6 +166,11 @@ def set_player_active(player_id: str, active: bool) -> Player | None:
         return None
     player.active = active
     get_players_container().upsert_item(player.model_dump(by_alias=True))
+    # The next-heat forecast depends on who is active. Local import: dal.heat
+    # imports this module.
+    from beerpong_api.dal.heat_schedule import refresh_forecast
+
+    refresh_forecast()
     return player
 
 

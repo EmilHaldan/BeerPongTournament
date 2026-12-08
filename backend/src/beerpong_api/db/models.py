@@ -102,6 +102,13 @@ class HeatState(BaseModel):
     phase: str = "regular"
     knockout_seeds: list[str] = []
     frozen: bool = False
+    # Persisted next-heat forecast (both modes). ``forecast_key`` fingerprints the
+    # inputs the forecast was computed from, so a stale forecast is never served
+    # or promoted. In shuffled mode ``sitting_out`` / ``next_sitting_out`` hold
+    # player ids; in fixed mode they hold team names.
+    next_matchups: list[HeatMatchup] = []
+    next_sitting_out: list[str] = []
+    forecast_key: str | None = None
     tournament_id: str = Field(default="default", alias="tournamentId")
 
     model_config = {"populate_by_name": True}
@@ -143,10 +150,15 @@ class HeatInfo(BaseModel):
     frozen: bool = False
     wrap_up_allowed: bool = False
     knockout_allowed: bool = False
-    # Inert placeholders for later stories (shuffle forecast, voting, knockout
-    # warning). Always at their defaults until those stories populate them.
+    # Shuffled mode: ids of the players sitting out the current / next heat
+    # (``teams_sitting_out`` / ``next_sitting_out`` carry their display names).
+    sitting_out_player_ids: list[str] = []
+    next_sitting_out_player_ids: list[str] = []
+    # Forecast for the next heat (both modes); subject to change.
     next_matchups: list[HeatMatchup] = []
     next_sitting_out: list[str] = []
+    # Inert placeholders for later stories (voting, knockout warning). Always at
+    # their defaults until those stories populate them.
     cooldown_ends_at: str | None = None
     votes: list[str] = []
     votes_required: int = 0

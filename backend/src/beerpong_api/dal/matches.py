@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from beerpong_api.db.client import get_container
-from beerpong_api.db.models import MatchCreate, MatchResult
+from beerpong_api.db.models import HeatState, MatchCreate, MatchResult
 
 
 class DuplicateMatchError(Exception):
-    """Raised when a match for the same team pair + heat already exists."""
+    """Raised when a match for the same team pair (or shuffled table) + heat already exists."""
 
 
 _DUPLICATE_MATCH_MESSAGE = "Match has already been submitted, talk to Emil or Sophia to reset it"
@@ -44,8 +44,71 @@ def _match_exists_for_heat(team1: str, team2: str, heat: int) -> bool:
     return False
 
 
+def _insert_shuffled_match(payload: MatchCreate, state: HeatState) -> MatchResult:
+    """Persist a shuffled-mode result for one table of the current heat.
+
+    The match is identified by heat + table. The submitted player ids must equal
+    the stored lineup for that table; team names are taken from the lineup
+    ("Alice & Bob"), never from the client.
+    """
+    # Local imports: dal.players and dal.heat both import this module.
+    from beerpong_api.dal.heat import (
+        _get_heat_state,  # pyright: ignore[reportPrivateUsage]
+        get_heat_info,
+    )
+    from beerpong_api.dal.players import list_players
+    from beerpong_api.dal.shuffle import validate_lineup
+
+    if not state.stored_matchups and state.phase == "regular":
+        get_heat_info()  # a first read generates and stores the lineup
+        state = _get_heat_state()
+
+    scheduled = validate_lineup(
+        state, payload.table, payload.team1_player_ids, payload.team2_player_ids
+    )
+
+    if any(m.heat == payload.heat and m.table == payload.table for m in list_matches()):
+        raise DuplicateMatchError(_DUPLICATE_MATCH_MESSAGE)
+
+    known_ids = {p.id for p in list_players()}
+    missing = [
+        pid
+        for pid in (*scheduled.team1_player_ids, *scheduled.team2_player_ids)
+        if pid not in known_ids
+    ]
+    if missing:
+        raise ValueError(
+            "A scheduled player no longer exists. Reshuffle the heat before recording a score."
+        )
+
+    max_cups = state.max_cups
+    if payload.team1_score > max_cups or payload.team2_score > max_cups:
+        raise ValueError(f"Scores must be between 0 and {max_cups}")
+    if state.phase in {"semifinals", "finals"} and payload.team1_score == payload.team2_score:
+        raise ValueError(
+            "Knockout matches cannot end in a tie — play sudden death until someone scores."
+        )
+
+    match = MatchResult(
+        team1_name=scheduled.team1_name,
+        team2_name=scheduled.team2_name,
+        team1_score=payload.team1_score,
+        team2_score=payload.team2_score,
+        heat=payload.heat,
+        phase=state.phase,
+        table=payload.table,
+        team1_player_ids=list(scheduled.team1_player_ids),
+        team2_player_ids=list(scheduled.team2_player_ids),
+    )
+    get_container().upsert_item(match.model_dump(by_alias=True))
+    return match
+
+
 def insert_match(payload: MatchCreate) -> MatchResult:
     """Validate, normalise and persist a new match result.
+
+    In shuffled mode the match is identified by heat + table and validated
+    against the stored lineup (see ``_insert_shuffled_match``).
 
     Raises ``DuplicateMatchError`` if a match for the same unordered team
     pair already exists at the same heat. The ``phase`` field is
@@ -62,6 +125,10 @@ def insert_match(payload: MatchCreate) -> MatchResult:
         _get_heat_state,  # pyright: ignore[reportPrivateUsage]
         _save_heat_state,  # pyright: ignore[reportPrivateUsage]
     )
+
+    current = _get_heat_state()
+    if current.mode == "shuffled":
+        return _insert_shuffled_match(payload, current)
 
     team1 = _normalize_team_name(payload.team1_name)
     team2 = _normalize_team_name(payload.team2_name)
@@ -104,8 +171,8 @@ def insert_match(payload: MatchCreate) -> MatchResult:
         heat=payload.heat,
         phase=phase,
         table=payload.table,
-        team1_player_ids=list(payload.team1_player_ids),
-        team2_player_ids=list(payload.team2_player_ids),
+        # Fixed teams are identified by name; player ids are a shuffled-mode
+        # concept and are never trusted here (the delete guard reads them).
     )
 
     container = get_container()

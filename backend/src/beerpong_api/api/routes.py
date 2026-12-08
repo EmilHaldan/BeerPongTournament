@@ -24,6 +24,7 @@ from beerpong_api.dal.heat import (
     start_knockout,
     switch_mode,
 )
+from beerpong_api.dal.heat_schedule import ReshuffleBlockedError, reshuffle_current_heat
 from beerpong_api.dal.leaderboard import compute_leaderboard
 from beerpong_api.dal.matches import (
     DuplicateMatchError,
@@ -133,7 +134,9 @@ def create_match(payload: MatchCreate) -> MatchResult:
     """Register a new match result.
 
     Validates inputs, normalises team names, writes to DB, and returns the
-    saved match.  Both team names must belong to registered teams.
+    saved match.  Fixed mode: both team names must belong to registered teams.
+    Shuffled mode: the match is identified by the current heat + ``table`` and
+    ``team*_player_ids`` must equal the stored lineup for that table.
     The heat value is locked to the current heat.
     """
     from beerpong_api.dal.heat import get_current_heat
@@ -144,7 +147,9 @@ def create_match(payload: MatchCreate) -> MatchResult:
             detail="Tournament is frozen. Unfreeze it in Game Settings to add scores.",
         )
 
-    registered = get_team_names()
+    # Shuffled mode has no registered teams: the lineup (heat + table + player
+    # ids) is validated in the DAL instead.
+    registered = get_team_names() if get_mode() == "fixed" else []
     t1 = payload.team1_name.strip().title()
     t2 = payload.team2_name.strip().title()
     if registered and t1 not in registered:
@@ -511,6 +516,25 @@ def start_next_heat(
     last_heat = bool((payload or {}).get("last_heat", False))
     try:
         return advance_heat(last_heat=last_heat)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/heat/reshuffle",
+    response_model=HeatInfo,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
+def reshuffle_heat_route() -> HeatInfo:
+    """Redraw every table of the current shuffled heat (admin only).
+
+    400 outside shuffled mode; 409 once any score is recorded for the heat.
+    """
+    try:
+        return reshuffle_current_heat()
+    except ReshuffleBlockedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

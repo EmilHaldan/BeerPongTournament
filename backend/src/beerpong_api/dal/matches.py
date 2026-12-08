@@ -49,7 +49,14 @@ def _insert_shuffled_match(payload: MatchCreate, state: HeatState) -> MatchResul
 
     The match is identified by heat + table. The submitted player ids must equal
     the stored lineup for that table; team names are taken from the lineup
-    ("Alice & Bob"), never from the client.
+    ("Alice & Bob"), never from the client. The heat is ``state.current_heat``,
+    the same state the lineup is validated against (``payload.heat`` is ignored),
+    so a result is never filed under one heat and checked against another.
+
+    The duplicate check is check-then-insert, not atomic: two phones submitting
+    the same table in the same instant could both pass it. Closing that needs a
+    deterministic document id with create-if-absent (``create_item``); the fixed
+    mode check has the same limitation.
     """
     # Local imports: dal.players and dal.heat both import this module.
     from beerpong_api.dal.heat import (
@@ -67,7 +74,8 @@ def _insert_shuffled_match(payload: MatchCreate, state: HeatState) -> MatchResul
         state, payload.table, payload.team1_player_ids, payload.team2_player_ids
     )
 
-    if any(m.heat == payload.heat and m.table == payload.table for m in list_matches()):
+    heat = state.current_heat
+    if any(m.heat == heat and m.table == payload.table for m in list_matches()):
         raise DuplicateMatchError(_DUPLICATE_MATCH_MESSAGE)
 
     known_ids = {p.id for p in list_players()}
@@ -94,7 +102,7 @@ def _insert_shuffled_match(payload: MatchCreate, state: HeatState) -> MatchResul
         team2_name=scheduled.team2_name,
         team1_score=payload.team1_score,
         team2_score=payload.team2_score,
-        heat=payload.heat,
+        heat=heat,
         phase=state.phase,
         table=payload.table,
         team1_player_ids=list(scheduled.team1_player_ids),
@@ -125,6 +133,7 @@ def insert_match(payload: MatchCreate) -> MatchResult:
         _get_heat_state,  # pyright: ignore[reportPrivateUsage]
         _save_heat_state,  # pyright: ignore[reportPrivateUsage]
     )
+    from beerpong_api.dal.heat_schedule import refresh_schedule
 
     current = _get_heat_state()
     if current.mode == "shuffled":
@@ -189,6 +198,8 @@ def insert_match(payload: MatchCreate) -> MatchResult:
         fresh.phase = "complete"
         _save_heat_state(fresh)
 
+    # The fixed-mode forecast depends on the recorded results and the phase.
+    refresh_schedule()
     return match
 
 

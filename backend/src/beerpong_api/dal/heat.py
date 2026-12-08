@@ -15,6 +15,7 @@ from beerpong_api.dal.heat_schedule import (
     advance_shuffled,
     build_shuffled_view,
     ensure_forecast,
+    refresh_schedule,
 )
 from beerpong_api.dal.leaderboard import compute_leaderboard
 from beerpong_api.dal.matches import list_matches, reset_matches
@@ -55,6 +56,12 @@ def _save_heat_state(state: HeatState) -> None:
     container = get_state_container()
     doc = state.model_dump(by_alias=True)
     container.upsert_item(doc)
+
+
+def _finish_write(*, draw_lineup: bool = False) -> HeatInfo:
+    """After a write event: persist the lineup / forecast it invalidated, return the view."""
+    refresh_schedule(draw_lineup=draw_lineup)
+    return get_heat_info()
 
 
 def get_current_heat() -> int:
@@ -401,7 +408,8 @@ def get_heat_info() -> HeatInfo:
 
     Both modes also carry the persisted next-heat forecast. Shuffled mode reads
     the stored per-table lineup (generated once, never re-rolled); fixed mode
-    uses the team scheduler below.
+    uses the team scheduler below. Lineup and forecast are written at write
+    events; this read only generates them when nothing is persisted yet.
     """
     state = _get_heat_state()
     if state.mode == "shuffled":
@@ -457,6 +465,8 @@ def _get_fixed_heat_info(state: HeatState) -> HeatInfo:
         base_matchups, stored_sitting_out = generate_matchups()
         state.stored_matchups = base_matchups
         state.sitting_out = stored_sitting_out
+        # A forecast computed before the lineup existed assumed nothing was scheduled.
+        state.forecast_key = None
         _save_heat_state(state)
 
     # --- Pass 1: process stored matchups in order (preserving table numbers) ---
@@ -558,7 +568,7 @@ def _get_fixed_heat_info(state: HeatState) -> HeatInfo:
     )
 
     return _make_heat_info(
-        ensure_forecast(state),
+        ensure_forecast(state, only_if_missing=True),
         matchups=enriched,
         teams_recorded=sorted(teams_recorded),
         teams_not_recorded=sorted(teams_not_recorded),
@@ -622,7 +632,7 @@ def advance_heat(last_heat: bool = False) -> HeatInfo:
     if state.mode == "shuffled":
         # Promotes the stored forecast when its inputs are unchanged (see heat_schedule).
         advance_shuffled(state)
-        return get_heat_info()
+        return _finish_write(draw_lineup=True)
 
     state.current_heat += 1
     matchups, sitting = generate_matchups(last_heat=last_heat)
@@ -630,7 +640,7 @@ def advance_heat(last_heat: bool = False) -> HeatInfo:
     state.sitting_out = sitting
     state.heat_timer_started_at = None
     _save_heat_state(state)
-    return get_heat_info()
+    return _finish_write()
 
 
 def _advance_to_finals(state: HeatState) -> HeatInfo:
@@ -669,7 +679,7 @@ def _advance_to_finals(state: HeatState) -> HeatInfo:
     state.sitting_out = []
     state.heat_timer_started_at = None
     _save_heat_state(state)
-    return get_heat_info()
+    return _finish_write()
 
 
 def start_knockout() -> HeatInfo:
@@ -686,9 +696,12 @@ def start_knockout() -> HeatInfo:
     * fewer than four teams are eligible (a team is eligible only if it
       has at least one member);
     * eligible teams have not all played the same number of matches
-      (seeding would be unfair otherwise).
+      (seeding would be unfair otherwise);
+    * the tournament is in shuffled mode (the 1v1 knockout does not exist yet).
     """
     state = _get_heat_state()
+    if state.mode == "shuffled":
+        raise ValueError("1v1 knockout not available yet")
     if state.phase != "regular":
         raise ValueError("Knockout has already started")
 
@@ -744,7 +757,7 @@ def start_knockout() -> HeatInfo:
     state.sitting_out = []
     state.heat_timer_started_at = None
     _save_heat_state(state)
-    return get_heat_info()
+    return _finish_write()
 
 
 def set_max_cups(count: int) -> HeatInfo:
@@ -788,7 +801,7 @@ def reset_tournament() -> HeatInfo:
     state.knockout_seeds = []
     state.frozen = False
     _save_heat_state(state)
-    return get_heat_info()
+    return _finish_write(draw_lineup=True)
 
 
 def set_heat(heat_number: int) -> HeatInfo:
@@ -816,7 +829,7 @@ def set_heat(heat_number: int) -> HeatInfo:
     state.sitting_out = sitting
     state.heat_timer_started_at = None
     _save_heat_state(state)
-    return get_heat_info()
+    return _finish_write(draw_lineup=True)
 
 
 def _purge_knockout_matches() -> None:
@@ -853,7 +866,7 @@ def set_tables(count: int) -> HeatInfo:
     state = _get_heat_state()
     state.tables = count
     _save_heat_state(state)
-    return get_heat_info()
+    return _finish_write()
 
 
 def set_appg_min_games(count: int) -> HeatInfo:
@@ -905,4 +918,4 @@ def switch_mode(mode: str) -> tuple[HeatInfo, int]:
 
     deleted = reset_matches()
     _save_heat_state(_fresh_state_for_mode(target, _get_heat_state()))
-    return get_heat_info(), deleted
+    return _finish_write(draw_lineup=True), deleted

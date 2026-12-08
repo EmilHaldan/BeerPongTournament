@@ -264,7 +264,7 @@ def _record_match(team1: str, team2: str, **extra: object) -> None:
         team2_name=team2,
         team1_score=6,
         team2_score=2,
-        **extra,  # pyright: ignore[reportArgumentType]
+        **extra,  # pyright: ignore[reportArgumentType]  # test helper forwards arbitrary MatchResult fields
     )
     get_container().upsert_item(match.model_dump(by_alias=True))
 

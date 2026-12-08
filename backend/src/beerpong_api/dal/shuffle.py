@@ -268,7 +268,8 @@ class Schedule:
 
 def _team_label(team: Team, names: Mapping[str, str]) -> tuple[Team, str]:
     """Order a team alphabetically by display name and build its "A & B" label."""
-    ordered: Team = tuple(sorted(team, key=lambda p: (names.get(p, p), p)))  # pyright: ignore[reportAssignmentType]
+    first, second = sorted(team, key=lambda p: (names.get(p, p), p))
+    ordered: Team = (first, second)
     return ordered, TEAM_NAME_SEPARATOR.join(names.get(p, p) for p in ordered)
 
 
@@ -312,6 +313,33 @@ def active_players(players: Iterable[Player]) -> list[Player]:
     return [p for p in players if p.active]
 
 
+def recorded_lineup(heat: int, matches: Iterable[MatchResult]) -> list[HeatMatchup]:
+    """Matchups rebuilt from the shuffled matches already recorded for ``heat``.
+
+    The match documents carry the table, names and player ids, so a heat that
+    is revisited (``set_heat``) or reached with results already present keeps
+    exactly the games that were played.
+    """
+    by_table: dict[int, HeatMatchup] = {}
+    for match in matches:
+        if (
+            match.heat == heat
+            and match.phase == "regular"
+            and match.table is not None
+            and match.team1_player_ids
+            and match.team2_player_ids
+            and match.table not in by_table
+        ):
+            by_table[match.table] = HeatMatchup(
+                team1_name=match.team1_name,
+                team2_name=match.team2_name,
+                table=match.table,
+                team1_player_ids=list(match.team1_player_ids),
+                team2_player_ids=list(match.team2_player_ids),
+            )
+    return [by_table[table] for table in sorted(by_table)]
+
+
 def generate_lineup(
     state: HeatState,
     players: Iterable[Player],
@@ -321,16 +349,32 @@ def generate_lineup(
 ) -> Schedule:
     """Draw the lineup for ``state.current_heat`` from the recorded history.
 
+    Tables that already have a recorded result for this heat keep their played
+    lineup; only the free tables are drawn, from the players not already seated.
+    The heat's own recorded games are not part of the history for that draw.
+
     ``avoid`` is the lineup being replaced (reshuffle): its pairings count as
     already used, for this draw only, so the new draw differs where possible.
     """
     heat = state.current_heat
+    fixed = recorded_lineup(heat, matches)
     history = build_history(
-        games_from_matches(matches),
+        games_from_matches(m for m in matches if m.heat != heat),
         pairings_only=games_from_matchups(heat, avoid),
         next_heat=heat,
     )
-    return generate_schedule(active_players(players), state.tables, history, heat, get_rng())
+    seated = {pid for mu in fixed for pid in (*mu.team1_player_ids, *mu.team2_player_ids)}
+    pool = [p for p in active_players(players) if p.id not in seated]
+    taken = {mu.table for mu in fixed}
+    free_tables = [t for t in range(1, state.tables + 1) if t not in taken]
+
+    drawn = generate_schedule(pool, len(free_tables), history, heat, get_rng())
+    numbered = [
+        mu.model_copy(update={"table": table})
+        for mu, table in zip(drawn.matchups, free_tables, strict=False)
+    ]
+    matchups = sorted([*fixed, *numbered], key=lambda mu: mu.table or 0)
+    return Schedule(matchups=matchups, sitting_out=drawn.sitting_out)
 
 
 def generate_forecast(

@@ -9,6 +9,12 @@ module owns everything that is new with the shuffled mode and the forecast:
   when something it depends on changed,
 * admin reshuffle and promotion of the forecast when the heat advances.
 
+Lineups and forecasts are produced at WRITE events (advance, set heat, reshuffle,
+active toggle, tables / mode / reset, match and roster changes) through
+``refresh_schedule``. ``GET /heat`` only falls back to generating when nothing is
+persisted yet, and every schedule write re-reads the latest state and touches
+only the fields it owns, so a poll can never overwrite a concurrent admin write.
+
 Functions here import ``dal.heat`` lazily (as ``dal.matches`` does) because
 ``dal.heat`` imports this module.
 """
@@ -81,19 +87,94 @@ def _fixed_forecast(
     return generate_matchups(matches=[*matches, *assumed])
 
 
-def ensure_forecast(state: HeatState) -> HeatState:
+def _same_slot(left: HeatState, right: HeatState) -> bool:
+    """True when both states are the same heat of the same mode and phase."""
+    return (left.mode, left.phase, left.current_heat) == (
+        right.mode,
+        right.phase,
+        right.current_heat,
+    )
+
+
+def _persist_lineup(state: HeatState, schedule: shuffle.Schedule) -> HeatState:
+    """Store a freshly drawn lineup without clobbering anything else.
+
+    Re-reads the latest state and writes only ``stored_matchups`` / ``sitting_out``.
+    If the heat moved on, or another request already persisted a lineup, the
+    persisted state wins and is returned unchanged.
+    """
+    from beerpong_api.dal.heat import (
+        _get_heat_state,  # pyright: ignore[reportPrivateUsage]
+        _save_heat_state,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    latest = _get_heat_state()
+    if not _same_slot(latest, state) or latest.stored_matchups:
+        return latest
+    if not schedule.matchups and schedule.sitting_out == latest.sitting_out:
+        return latest
+    updated = latest.model_copy(
+        update={"stored_matchups": schedule.matchups, "sitting_out": schedule.sitting_out}
+    )
+    _save_heat_state(updated)
+    return updated
+
+
+def _persist_forecast(
+    state: HeatState,
+    next_matchups: list[HeatMatchup],
+    next_sitting: list[str],
+    key: str,
+) -> HeatState:
+    """Store a forecast computed from ``state`` onto the latest state (owned fields only).
+
+    Skipped when the heat or its lineup changed since ``state`` was read: that
+    forecast would describe a schedule that no longer exists.
+    """
+    from beerpong_api.dal.heat import (
+        _get_heat_state,  # pyright: ignore[reportPrivateUsage]
+        _save_heat_state,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    latest = _get_heat_state()
+    if (
+        not _same_slot(latest, state)
+        or latest.stored_matchups != state.stored_matchups
+        or latest.forecast_key == key
+    ):
+        return latest
+    updated = latest.model_copy(
+        update={
+            "next_matchups": next_matchups,
+            "next_sitting_out": next_sitting,
+            "forecast_key": key,
+        }
+    )
+    _save_heat_state(updated)
+    return updated
+
+
+def ensure_forecast(
+    state: HeatState,
+    *,
+    players: list[Player] | None = None,
+    matches: list[MatchResult] | None = None,
+    only_if_missing: bool = False,
+) -> HeatState:
     """Return ``state`` with a forecast that matches its current inputs.
 
     A forecast whose ``forecast_key`` still equals the live inputs is served
     as stored (so a refresh never re-rolls it). Otherwise it is recomputed and
-    persisted. Knockout phases carry no forecast.
+    persisted. Knockout phases carry no forecast. ``players`` / ``matches`` can
+    be passed when the caller already loaded them. ``only_if_missing`` is the
+    read-path fallback: it computes only when no forecast was ever stored.
     """
-    from beerpong_api.dal.heat import _save_heat_state  # pyright: ignore[reportPrivateUsage]
+    if only_if_missing and state.forecast_key is not None:
+        return state
 
-    matches = list_matches()
-    players: list[Player] = []
+    matches = list_matches() if matches is None else matches
     if state.mode == "shuffled":
-        players = list_players()
+        players = list_players() if players is None else players
         key = shuffle.inputs_key(state, players, matches)
     else:
         key = _fixed_inputs_key(state, matches)
@@ -105,27 +186,50 @@ def ensure_forecast(state: HeatState) -> HeatState:
     next_sitting: list[str] = []
     if state.phase == "regular":
         if state.mode == "shuffled":
-            schedule = shuffle.generate_forecast(state, players, matches)
+            schedule = shuffle.generate_forecast(state, players or [], matches)
             next_matchups, next_sitting = schedule.matchups, schedule.sitting_out
         else:
             next_matchups, next_sitting = _fixed_forecast(state, matches)
 
-    refreshed = state.model_copy(
-        update={
-            "next_matchups": next_matchups,
-            "next_sitting_out": next_sitting,
-            "forecast_key": key,
-        }
-    )
-    _save_heat_state(refreshed)
-    return refreshed
+    return _persist_forecast(state, next_matchups, next_sitting, key)
 
 
-def refresh_forecast() -> None:
-    """Recompute the persisted forecast now (after an active toggle, settings change...)."""
+def ensure_lineup(
+    state: HeatState,
+    players: list[Player],
+    matches: list[MatchResult],
+) -> HeatState:
+    """Make sure a regular-phase shuffled heat has its stored lineup.
+
+    Generated once and then read back verbatim. An empty lineup (fewer than 4
+    active players) is retried so it fills once players join.
+    """
+    if state.mode != "shuffled" or state.phase != "regular" or state.stored_matchups:
+        return state
+    return _persist_lineup(state, shuffle.generate_lineup(state, players, matches))
+
+
+def refresh_schedule(*, draw_lineup: bool = False) -> HeatState:
+    """Bring the persisted lineup and forecast up to date (call after a write event).
+
+    ``draw_lineup`` draws the current heat's lineup when none is stored; set it
+    for events that start a heat (reset, mode switch). Roster and settings
+    events leave an undrawn lineup alone so the roster can still grow before
+    the first draw. Returns the latest state. Cheap when nothing changed: the
+    forecast is only recomputed when the fingerprint of its inputs moved.
+    """
     from beerpong_api.dal.heat import _get_heat_state  # pyright: ignore[reportPrivateUsage]
 
-    ensure_forecast(_get_heat_state())
+    state = _get_heat_state()
+    players = list_players()
+    matches = list_matches()
+    if draw_lineup:
+        state = ensure_lineup(state, players, matches)
+    elif state.mode == "shuffled" and state.phase == "regular" and not state.stored_matchups:
+        # The heat is not drawn yet: its forecast would be computed from an empty lineup and
+        # be wrong once the draw happens. The first read / write that draws it forecasts too.
+        return state
+    return ensure_forecast(state, players=players, matches=matches)
 
 
 # ---------------------------------------------------------------------------
@@ -179,36 +283,41 @@ def _match_as_matchup(match: MatchResult) -> HeatMatchup:
     )
 
 
-def build_shuffled_view(state: HeatState) -> ShuffledView:
-    """Resolve the shuffled heat: generate the lineup once, overlay scores, add forecast."""
-    from beerpong_api.dal.heat import _save_heat_state  # pyright: ignore[reportPrivateUsage]
+def _slot_match(mu: HeatMatchup, heat_matches: list[MatchResult]) -> MatchResult | None:
+    """The recorded match played by exactly this lineup slot (same table, same players)."""
+    for match in heat_matches:
+        if (
+            match.table == mu.table
+            and match.team1_player_ids == mu.team1_player_ids
+            and match.team2_player_ids == mu.team2_player_ids
+        ):
+            return match
+    return None
 
+
+def build_shuffled_view(state: HeatState) -> ShuffledView:
+    """Resolve the shuffled heat for display: stored lineup, scores overlaid, forecast.
+
+    Read-only once a lineup and forecast are persisted; generation here is only
+    the fallback for an empty state (see ``ensure_lineup`` / ``ensure_forecast``).
+    """
     players = list_players()
     matches = list_matches()
 
-    # The lineup is generated once and then read back verbatim. An empty stored
-    # lineup (fewer than 4 active players) is retried so it fills once players join.
-    if not state.stored_matchups and state.phase == "regular":
-        schedule = shuffle.generate_lineup(state, players, matches)
-        if schedule.matchups or schedule.sitting_out != state.sitting_out:
-            state = state.model_copy(
-                update={"stored_matchups": schedule.matchups, "sitting_out": schedule.sitting_out}
-            )
-            _save_heat_state(state)
+    state = ensure_lineup(state, players, matches)
+    state = ensure_forecast(state, players=players, matches=matches, only_if_missing=True)
 
-    state = ensure_forecast(state)
-
-    by_table = {m.table: m for m in matches if m.heat == state.current_heat and m.table is not None}
-    matchups = [
-        _overlay_result(mu, by_table.get(mu.table) if mu.table is not None else None)
-        for mu in state.stored_matchups
-    ]
-    scheduled_tables = {mu.table for mu in state.stored_matchups}
-    matchups.extend(
-        _match_as_matchup(m)
-        for m in matches
-        if m.heat == state.current_heat and m.table not in scheduled_tables
-    )
+    # A recorded match is shown on a slot only when the same players played it;
+    # anything else is shown as its own row, so a score never lands on strangers.
+    heat_matches = [m for m in matches if m.heat == state.current_heat]
+    used: set[str] = set()
+    matchups: list[HeatMatchup] = []
+    for mu in state.stored_matchups:
+        match = _slot_match(mu, heat_matches)
+        if match is not None:
+            used.add(match.id)
+        matchups.append(_overlay_result(mu, match))
+    matchups.extend(_match_as_matchup(m) for m in heat_matches if m.id not in used)
 
     recorded = [name for mu in matchups if mu.recorded for name in (mu.team1_name, mu.team2_name)]
     pending = [
@@ -245,6 +354,7 @@ def advance_shuffled(state: HeatState) -> HeatState:
     promotable = (
         state.phase == "regular"
         and finished
+        and not shuffle.recorded_tables(matches, heat + 1)
         and state.forecast_key == shuffle.inputs_key(state, players, matches)
     )
 
@@ -301,4 +411,5 @@ def reshuffle_current_heat() -> HeatInfo:
             update={"stored_matchups": schedule.matchups, "sitting_out": schedule.sitting_out}
         )
     )
+    refresh_schedule()
     return get_heat_info()

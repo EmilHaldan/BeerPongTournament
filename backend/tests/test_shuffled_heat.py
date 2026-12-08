@@ -9,15 +9,23 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from beerpong_api.dal import shuffle
+from beerpong_api.dal import heat_schedule, shuffle
 from beerpong_api.dal.heat import (
     _get_heat_state,  # pyright: ignore[reportPrivateUsage]
     _save_heat_state,  # pyright: ignore[reportPrivateUsage]
 )
-from beerpong_api.dal.matches import list_matches
+from beerpong_api.dal.matches import DuplicateMatchError, insert_match, list_matches
 from beerpong_api.dal.players import create_player, list_players
 from beerpong_api.dal.teams import create_team
-from beerpong_api.db.models import PlayerCreate, TeamCreate
+from beerpong_api.db.client import get_state_container
+from beerpong_api.db.models import (
+    HeatMatchup,
+    MatchCreate,
+    MatchResult,
+    Player,
+    PlayerCreate,
+    TeamCreate,
+)
 from beerpong_api.main import app
 from beerpong_api.settings import get_settings
 
@@ -81,6 +89,10 @@ def _lineup_signature(matchups: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
         (mu["table"], tuple(mu["team1_player_ids"]), tuple(mu["team2_player_ids"]))
         for mu in matchups
     ]
+
+
+def _model_signature(matchups: list[HeatMatchup]) -> list[tuple[Any, ...]]:
+    return [(mu.table, tuple(mu.team1_player_ids), tuple(mu.team2_player_ids)) for mu in matchups]
 
 
 # ── Lineup generation ────────────────────────────────────────────────
@@ -272,6 +284,16 @@ def test_post_match_shuffled_heat_is_server_authoritative() -> None:
             lambda mu: {"team1_player_ids": [mu["team1_player_ids"][0]] * 2},
             id="duplicate-player",
         ),
+        pytest.param(
+            lambda mu: {"team1_player_ids": [mu["team1_player_ids"][0], mu["team2_player_ids"][0]]},
+            id="team2-player-listed-on-team1",
+        ),
+        pytest.param(
+            lambda mu: {
+                "team1_player_ids": [*mu["team1_player_ids"], mu["team2_player_ids"][0]],
+            },
+            id="team2-player-added-to-team1",
+        ),
     ],
 )
 def test_post_match_shuffled_rejects_lineup_that_is_not_scheduled(mutate: Any) -> None:
@@ -281,6 +303,18 @@ def test_post_match_shuffled_rejects_lineup_that_is_not_scheduled(mutate: Any) -
     resp = _score(matchup, **mutate(matchup))
 
     assert resp.status_code == 400
+    assert client.get("/matches").json() == []
+
+
+def test_post_match_shuffled_rejects_a_player_listed_twice_on_one_team() -> None:
+    _add_players(4)
+    matchup = _heat()["matchups"][0]
+    first, second = matchup["team1_player_ids"]
+
+    resp = _score(matchup, team1_player_ids=[first, second, second])
+
+    assert resp.status_code == 400
+    assert "listed twice" in resp.json()["detail"]
     assert client.get("/matches").json() == []
 
 
@@ -306,9 +340,9 @@ def test_post_match_shuffled_rejects_score_above_max_cups_and_frozen() -> None:
 
 
 def test_post_match_shuffled_rejects_player_deleted_after_scheduling() -> None:
-    ids = _add_players(4)
+    _add_players(4)
     matchup = _heat()["matchups"][0]
-    assert client.delete(f"/players/{ids[0]}", headers=ADMIN).status_code == 200
+    assert client.delete("/admin/players", headers=ADMIN).status_code == 200
 
     resp = _score(matchup)
 
@@ -559,3 +593,387 @@ def test_odd_active_counts_always_seat_full_tables_only() -> None:
         assert len(heat["sitting_out_player_ids"]) == 1
         _record_all(heat)
         _next_heat()
+
+
+# ── set_heat onto a heat with recorded games ─────────────────────────
+
+
+def _played_signature(matches: list[dict[str, Any]]) -> dict[int, tuple[Any, ...]]:
+    return {
+        m["table"]: (
+            m["team1_player_ids"],
+            m["team2_player_ids"],
+            m["team1_score"],
+            m["team2_score"],
+        )
+        for m in matches
+        if m["heat"] == 1
+    }
+
+
+def test_set_heat_back_onto_a_fully_played_heat_shows_the_games_that_were_played() -> None:
+    _add_players(8)
+    _set_tables(2)
+    first = _heat()
+    _record_all(first, 6, 2)
+    _next_heat()
+    shuffle.set_rng(random.Random(99))  # a redraw would differ from the played lineup
+
+    resp = client.post("/heat/set", json={"heat": 1}, headers=ADMIN)
+
+    assert resp.status_code == 200
+    data = _heat()
+    assert data["current_heat"] == 1
+    assert _lineup_signature(data["matchups"]) == _lineup_signature(first["matchups"])
+    assert all(mu["recorded"] for mu in data["matchups"])
+    for mu in data["matchups"]:
+        played = next(m for m in client.get("/matches").json() if m["table"] == mu["table"])
+        assert (mu["team1_player_ids"], mu["team2_player_ids"]) == (
+            played["team1_player_ids"],
+            played["team2_player_ids"],
+        )
+        assert (mu["team1_score"], mu["team2_score"]) == (6, 2)
+
+
+def test_set_heat_onto_a_partly_played_heat_keeps_played_tables_and_draws_only_the_rest() -> None:
+    _add_players(12)
+    _set_tables(2)
+    first = _heat()
+    scored = first["matchups"][0]
+    assert _score(scored, 6, 1).status_code == 201
+    _next_heat()
+    shuffle.set_rng(random.Random(7))
+
+    client.post("/heat/set", json={"heat": 1}, headers=ADMIN)
+    data = _heat()
+
+    recorded = [mu for mu in data["matchups"] if mu["recorded"]]
+    pending = [mu for mu in data["matchups"] if not mu["recorded"]]
+    assert len(recorded) == len(pending) == 1
+    assert recorded[0]["table"] == scored["table"]
+    assert recorded[0]["team1_player_ids"] == scored["team1_player_ids"]
+    assert recorded[0]["team2_player_ids"] == scored["team2_player_ids"]
+    assert pending[0]["table"] != scored["table"]
+    seated = _playing_ids(recorded)
+    assert seated.isdisjoint(_playing_ids(pending))
+    assert seated.isdisjoint(data["sitting_out_player_ids"])
+    assert len(_playing_ids(data["matchups"])) + len(data["sitting_out_player_ids"]) == 12
+
+
+def test_set_heat_replay_does_not_attribute_a_score_to_players_who_did_not_play_it() -> None:
+    ids = _add_players(8)
+    _set_tables(2)
+    first = _heat()
+    _record_all(first, 6, 2)
+    before = _played_signature(client.get("/matches").json())
+    _next_heat()
+
+    client.post("/heat/set", json={"heat": 1}, headers=ADMIN)
+    data = _heat()
+
+    shown = {
+        mu["table"]: (
+            mu["team1_player_ids"],
+            mu["team2_player_ids"],
+            mu["team1_score"],
+            mu["team2_score"],
+        )
+        for mu in data["matchups"]
+        if mu["recorded"]
+    }
+    assert shown == before
+    assert _playing_ids(data["matchups"]) == set(ids)
+
+
+def test_overlay_shows_a_match_with_different_players_as_its_own_row() -> None:
+    _add_players(8)
+    _set_tables(2)
+    first = _heat()
+    state = _get_heat_state()
+    # Corrupt the stored lineup so table 1 no longer matches the recorded game.
+    assert _score(first["matchups"][0]).status_code == 201
+    swapped = [
+        state.stored_matchups[0].model_copy(
+            update={
+                "team1_player_ids": state.stored_matchups[1].team1_player_ids,
+                "team2_player_ids": state.stored_matchups[1].team2_player_ids,
+            }
+        ),
+        state.stored_matchups[1],
+    ]
+    _save_heat_state(state.model_copy(update={"stored_matchups": swapped}))
+
+    data = _heat()
+
+    recorded = [mu for mu in data["matchups"] if mu["recorded"]]
+    assert len(recorded) == 1
+    assert recorded[0]["team1_player_ids"] == first["matchups"][0]["team1_player_ids"]
+    assert len(data["matchups"]) == 3  # two slots + the orphaned recorded game
+
+
+# ── GET /heat is read-only once a schedule is persisted ──────────────
+
+
+class _StateWrites:
+    """Counts upserts into the heat state container."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        container = get_state_container()
+        self.count = 0
+        original = container.upsert_item
+
+        def _counting(body: dict[str, object], **kwargs: object) -> dict[str, object]:
+            self.count += 1
+            return original(body, **kwargs)  # pyright: ignore[reportUnknownVariableType]
+
+        monkeypatch.setattr(container, "upsert_item", _counting)
+
+
+def test_get_heat_does_not_write_once_lineup_and_forecast_are_persisted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _add_players(10)
+    _set_tables(2)
+    _heat()  # fallback generation for the empty state
+    writes = _StateWrites(monkeypatch)
+
+    for _ in range(3):
+        _heat()
+
+    assert writes.count == 0
+
+
+def test_advance_persists_lineup_and_forecast_so_the_first_get_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _add_players(10)
+    _set_tables(2)
+    _record_all(_heat())
+    after_advance = _next_heat()
+    writes = _StateWrites(monkeypatch)
+
+    again = _heat()
+
+    assert writes.count == 0
+    assert _lineup_signature(again["matchups"]) == _lineup_signature(after_advance["matchups"])
+    assert again["next_matchups"]
+
+
+def test_reset_and_mode_switch_draw_the_lineup_at_the_write_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _add_players(8)
+    _set_tables(2)
+    _heat()
+
+    assert client.post("/admin/reset-tournament", headers=ADMIN).status_code == 200
+    state = _get_heat_state()
+    assert state.stored_matchups
+    assert state.forecast_key is not None
+
+    assert client.post("/admin/mode", json={"mode": "fixed"}, headers=ADMIN).status_code == 200
+    assert client.post("/admin/mode", json={"mode": "shuffled"}, headers=ADMIN).status_code == 200
+    state = _get_heat_state()
+    assert state.stored_matchups
+    writes = _StateWrites(monkeypatch)
+    _heat()
+    assert writes.count == 0
+
+
+def test_get_heat_fallback_keeps_a_concurrently_written_timer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_tables(2)  # first, so no lineup is drawn yet when the players arrive
+    _add_players(8)
+    assert not _get_heat_state().stored_matchups
+    injected = "2026-01-01T00:00:00+00:00"
+    real_list_players = heat_schedule.list_players
+    fired = False
+
+    def _list_players_with_concurrent_write() -> list[Player]:
+        nonlocal fired
+        players = real_list_players()
+        if not fired:
+            fired = True  # the admin starts the timer after this poll read its state
+            latest = _get_heat_state()
+            _save_heat_state(latest.model_copy(update={"heat_timer_started_at": injected}))
+        return players
+
+    monkeypatch.setattr(heat_schedule, "list_players", _list_players_with_concurrent_write)
+
+    data = _heat()
+
+    assert fired
+    state = _get_heat_state()
+    assert data["timer_started_at"] == injected
+    assert state.heat_timer_started_at == injected
+    assert state.stored_matchups  # the fallback still stored its lineup
+
+
+def test_get_heat_forecast_fallback_keeps_a_concurrently_written_timer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _add_players(10)
+    _set_tables(2)
+    _heat()
+    _save_heat_state(_get_heat_state().model_copy(update={"forecast_key": None}))
+    injected = "2026-01-01T00:00:00+00:00"
+    real_list_matches = heat_schedule.list_matches
+    fired = False
+
+    def _list_matches_with_concurrent_write() -> list[MatchResult]:
+        nonlocal fired
+        matches = real_list_matches()
+        if not fired:
+            fired = True
+            latest = _get_heat_state()
+            _save_heat_state(latest.model_copy(update={"heat_timer_started_at": injected}))
+        return matches
+
+    monkeypatch.setattr(heat_schedule, "list_matches", _list_matches_with_concurrent_write)
+
+    data = _heat()
+
+    assert fired
+    assert data["timer_started_at"] == injected
+    state = _get_heat_state()
+    assert state.heat_timer_started_at == injected
+    assert state.forecast_key is not None
+    assert state.next_matchups
+
+
+def test_get_heat_persisted_lineup_wins_over_a_fresh_draw(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_tables(2)  # first, so no lineup is drawn yet when the players arrive
+    _add_players(12)
+    state = _get_heat_state()
+    assert not state.stored_matchups
+    shuffle.set_rng(random.Random(1))
+    winner = shuffle.generate_lineup(state, list_players(), [])
+    shuffle.set_rng(random.Random(2026))
+    loser = shuffle.generate_lineup(state, list_players(), [])
+    assert _model_signature(winner.matchups) != _model_signature(loser.matchups)
+    real_list_players = heat_schedule.list_players
+    fired = False
+
+    def _list_players_with_competing_draw() -> list[Player]:
+        nonlocal fired
+        players = real_list_players()
+        if not fired:
+            fired = True  # another phone persisted its draw while this poll was generating
+            _save_heat_state(
+                _get_heat_state().model_copy(
+                    update={"stored_matchups": winner.matchups, "sitting_out": winner.sitting_out}
+                )
+            )
+        return players
+
+    monkeypatch.setattr(heat_schedule, "list_players", _list_players_with_competing_draw)
+    shuffle.set_rng(random.Random(2026))  # this poll draws `loser`
+
+    data = _heat()
+
+    assert fired
+    persisted = _get_heat_state()
+    assert persisted.stored_matchups == winner.matchups
+    assert _lineup_signature(data["matchups"]) == _model_signature(winner.matchups)
+    assert data["sitting_out_player_ids"] == winner.sitting_out
+
+
+def test_get_heat_loads_players_and_matches_once_per_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _add_players(10)
+    _set_tables(2)
+    _heat()
+    _save_heat_state(_get_heat_state().model_copy(update={"forecast_key": None}))
+    calls = {"players": 0, "matches": 0}
+    real_players, real_matches = heat_schedule.list_players, heat_schedule.list_matches
+
+    def _players() -> list[Player]:
+        calls["players"] += 1
+        return real_players()
+
+    def _matches() -> list[MatchResult]:
+        calls["matches"] += 1
+        return real_matches()
+
+    monkeypatch.setattr(heat_schedule, "list_players", _players)
+    monkeypatch.setattr(heat_schedule, "list_matches", _matches)
+
+    _heat()
+
+    assert calls == {"players": 1, "matches": 1}
+
+
+# ── Result filing, delete guard and knockout guard ───────────────────
+
+
+def test_post_match_shuffled_files_the_result_under_the_state_heat_not_the_payload_heat() -> None:
+    _add_players(4)
+    _record_all(_heat())
+    second = _next_heat()
+    matchup = second["matchups"][0]
+    payload = MatchCreate(
+        team1_name=matchup["team1_name"],
+        team2_name=matchup["team2_name"],
+        team1_score=6,
+        team2_score=3,
+        heat=1,  # a stale heat read made by the route before the advance
+        table=matchup["table"],
+        team1_player_ids=matchup["team1_player_ids"],
+        team2_player_ids=matchup["team2_player_ids"],
+    )
+
+    saved = insert_match(payload)
+
+    assert saved.heat == 2
+    with pytest.raises(DuplicateMatchError):
+        insert_match(payload)
+
+
+def test_delete_player_in_the_current_lineup_is_blocked_with_a_clear_message() -> None:
+    _add_players(8)
+    _set_tables(2)
+    seated = _heat()["matchups"][0]["team1_player_ids"][0]
+
+    resp = client.delete(f"/players/{seated}", headers=ADMIN)
+
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert "current heat" in detail
+    assert "inactive" in detail
+    assert any(p["id"] == seated for p in client.get("/players").json())
+
+
+def test_delete_player_sitting_out_is_allowed() -> None:
+    _add_players(9)
+    _set_tables(2)
+    sitter = _heat()["sitting_out_player_ids"][0]
+
+    resp = client.delete(f"/players/{sitter}", headers=ADMIN)
+
+    assert resp.status_code == 200
+
+
+def test_delete_player_after_setting_inactive_and_reshuffling_is_allowed() -> None:
+    _add_players(9)
+    _set_tables(2)
+    seated = _heat()["matchups"][0]["team1_player_ids"][0]
+    client.post(f"/players/{seated}/active", json={"active": False}, headers=ADMIN)
+    assert client.post("/heat/reshuffle", headers=ADMIN).status_code == 200
+
+    resp = client.delete(f"/players/{seated}", headers=ADMIN)
+
+    assert resp.status_code == 200
+
+
+def test_start_knockout_in_shuffled_mode_is_rejected() -> None:
+    _add_players(8)
+
+    resp = client.post("/admin/start-knockout", headers=ADMIN)
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "1v1 knockout not available yet"
+    assert _heat()["phase"] == "regular"

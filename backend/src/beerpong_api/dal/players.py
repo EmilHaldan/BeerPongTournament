@@ -22,6 +22,10 @@ class PlayerHasMatchesError(Exception):
     """Raised when deleting a player that is referenced by recorded matches."""
 
 
+class PlayerScheduledError(PlayerHasMatchesError):
+    """Raised when deleting a player who is seated in the current heat's lineup."""
+
+
 def create_player(payload: PlayerCreate) -> Player:
     """Create and persist a new (unassigned) player."""
     player = Player(name=normalize_name(payload.name))
@@ -29,7 +33,18 @@ def create_player(payload: PlayerCreate) -> Player:
     container = get_players_container()
     doc = player.model_dump(by_alias=True)
     container.upsert_item(doc)
+    _refresh_schedule()
     return player
+
+
+def _refresh_schedule() -> None:
+    """Re-fit the persisted lineup / forecast after a roster change.
+
+    Local import: dal.heat_schedule imports this module.
+    """
+    from beerpong_api.dal.heat_schedule import refresh_schedule
+
+    refresh_schedule()
 
 
 def list_players() -> list[Player]:
@@ -156,6 +171,7 @@ def assign_player_to_team(player_id: str, team_id: str | None) -> Player:
             new_members.append(player_id)
         _write_team_members(target_team_raw, new_members)
 
+    _refresh_schedule()  # the fixed forecast depends on which teams have members
     return player
 
 
@@ -166,11 +182,8 @@ def set_player_active(player_id: str, active: bool) -> Player | None:
         return None
     player.active = active
     get_players_container().upsert_item(player.model_dump(by_alias=True))
-    # The next-heat forecast depends on who is active. Local import: dal.heat
-    # imports this module.
-    from beerpong_api.dal.heat_schedule import refresh_forecast
-
-    refresh_forecast()
+    # The next-heat forecast depends on who is active.
+    _refresh_schedule()
     return player
 
 
@@ -194,6 +207,18 @@ def _player_has_matches(player: Player) -> bool:
     return False
 
 
+def _player_in_current_lineup(player: Player) -> bool:
+    """Return True if ``player`` is seated at a table of the current shuffled heat."""
+    from beerpong_api.dal.heat import _get_heat_state  # pyright: ignore[reportPrivateUsage]
+
+    state = _get_heat_state()
+    if state.mode != "shuffled":
+        return False
+    return any(
+        player.id in (*mu.team1_player_ids, *mu.team2_player_ids) for mu in state.stored_matchups
+    )
+
+
 def delete_player(player_id: str) -> bool:
     """Delete a player, detaching them from their team first.
 
@@ -213,7 +238,15 @@ def delete_player(player_id: str) -> bool:
             f"Player '{player.name}' has recorded matches and cannot be deleted. "
             "Disable the player instead."
         )
-    return _delete_player_unchecked(player)
+    if _player_in_current_lineup(player):
+        raise PlayerScheduledError(
+            f"Player '{player.name}' is playing in the current heat and cannot be deleted. "
+            "Set the player inactive and reshuffle the heat, or finish the heat first."
+        )
+    deleted = _delete_player_unchecked(player)
+    if deleted:
+        _refresh_schedule()
+    return deleted
 
 
 def _delete_player_unchecked(player: Player) -> bool:
@@ -247,4 +280,5 @@ def wipe_all_players() -> int:
         # to bypass the has-matches guard that protects single deletes.
         if _delete_player_unchecked(player):
             deleted += 1
+    _refresh_schedule()
     return deleted

@@ -24,7 +24,11 @@ from beerpong_api.dal.heat import (
     start_knockout,
     switch_mode,
 )
-from beerpong_api.dal.heat_schedule import ReshuffleBlockedError, reshuffle_current_heat
+from beerpong_api.dal.heat_schedule import (
+    ReshuffleBlockedError,
+    refresh_schedule,
+    reshuffle_current_heat,
+)
 from beerpong_api.dal.leaderboard import compute_leaderboard
 from beerpong_api.dal.matches import (
     DuplicateMatchError,
@@ -128,6 +132,7 @@ def remove_match(
         raise HTTPException(status_code=403, detail="Invalid admin token")
     if not delete_match(match_id):
         raise HTTPException(status_code=404, detail="Match not found")
+    refresh_schedule()  # the recorded history is a forecast input
     return {"status": "deleted", "id": match_id}
 
 
@@ -332,7 +337,8 @@ def remove_player(
 
     If the player is on a team, their id is removed from that team's
     ``member_ids`` before the player document is deleted. Returns 409 when the
-    player is referenced by any recorded match — disable them instead.
+    player is referenced by any recorded match or is playing in the current
+    shuffled heat — disable them instead (and reshuffle the heat if no score is in).
     """
     settings = get_settings()
     if x_admin_token != settings.ADMIN_TOKEN:
@@ -420,6 +426,7 @@ def admin_reset(
         raise HTTPException(status_code=403, detail="Invalid admin token")
 
     deleted = reset_matches()
+    refresh_schedule()  # the recorded history is a forecast input
     return {"deleted": deleted, "status": "ok"}
 
 

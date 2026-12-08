@@ -134,6 +134,12 @@ class HeatState(BaseModel):
     next_matchups: list[HeatMatchup] = []
     next_sitting_out: list[str] = []
     forecast_key: str | None = None
+    # Shuffled regular phase: set (server time, ISO 8601) when the last scheduled table of the
+    # heat is scored; the finished heat stays current until then. Votes live in their own
+    # documents (see ``dal/votes.py``), never on this document.
+    cooldown_ends_at: str | None = None
+    # Heat an admin rewound onto with POST /heat/set: a poll must not restart its cooldown.
+    cooldown_suppressed_heat: int | None = None
     tournament_id: str = Field(default="default", alias="tournamentId")
 
     model_config = {"populate_by_name": True}
@@ -182,11 +188,12 @@ class HeatInfo(BaseModel):
     # Forecast for the next heat (both modes); subject to change.
     next_matchups: list[HeatMatchup] = []
     next_sitting_out: list[str] = []
-    # Inert placeholders for later stories (voting, knockout warning). Always at
-    # their defaults until those stories populate them.
+    # Shuffled mode: server timestamp the finished heat auto-advances at (null otherwise),
+    # ids of the current heat's players who voted to start, and how many votes start it.
     cooldown_ends_at: str | None = None
     votes: list[str] = []
     votes_required: int = 0
+    # Inert placeholder for a later story (knockout warning).
     knockout_warning: str | None = None
 
 
@@ -284,6 +291,13 @@ class AppgMinGamesUpdate(BaseModel):
     """Payload for the APPG minimum-games setting. Out-of-range / missing count -> 400."""
 
     count: int | None = None
+
+
+class HeatVote(BaseModel):
+    """Payload for casting or withdrawing a vote to start the current heat."""
+
+    player_id: str = Field(..., min_length=1, description="Player casting the vote")
+    vote: bool = Field(..., description="True casts the vote, False withdraws it")
 
 
 class VoteThresholdUpdate(BaseModel):

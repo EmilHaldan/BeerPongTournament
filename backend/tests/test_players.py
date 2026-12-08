@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from beerpong_api.dal.players import create_player
 from beerpong_api.dal.teams import create_team
-from beerpong_api.db.models import PlayerCreate, TeamCreate
+from beerpong_api.db.client import get_container
+from beerpong_api.db.models import MatchResult, PlayerCreate, TeamCreate
 from beerpong_api.main import app
 
 client = TestClient(app)
@@ -117,6 +119,7 @@ def test_delete_player_rejects_bad_token() -> None:
 # ── DELETE /admin/players: wipe-all semantics ────────────────────────
 
 
+@pytest.mark.usefixtures("fixed_mode")
 def test_wipe_all_players_clears_team_rosters_and_keeps_matches() -> None:
     """Wiping players deletes every player, empties every team's member_ids, keeps matches."""
     # Arrange: 2 teams × 2 players, plus a match between them.
@@ -255,17 +258,15 @@ def test_set_player_active_without_valid_token_returns_403_and_changes_nothing()
 
 
 def _record_match(team1: str, team2: str, **extra: object) -> None:
-    resp = client.post(
-        "/matches",
-        json={
-            "team1_name": team1,
-            "team2_name": team2,
-            "team1_score": 6,
-            "team2_score": 2,
-            **extra,
-        },
+    """Persist a match document directly (the guard is about stored references, not POST rules)."""
+    match = MatchResult(
+        team1_name=team1,
+        team2_name=team2,
+        team1_score=6,
+        team2_score=2,
+        **extra,  # pyright: ignore[reportArgumentType]
     )
-    assert resp.status_code == 201
+    get_container().upsert_item(match.model_dump(by_alias=True))
 
 
 def test_delete_player_referenced_by_player_ids_in_match_returns_409() -> None:

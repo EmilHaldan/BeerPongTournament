@@ -6,12 +6,14 @@ from typing import Any
 
 import pytest
 
+from beerpong_api.dal.heat import _save_heat_state  # pyright: ignore[reportPrivateUsage]
 from beerpong_api.db.client import (
     set_container,
     set_players_container,
     set_state_container,
     set_teams_container,
 )
+from beerpong_api.db.models import DEFAULT_TABLES_BY_MODE, HeatState
 
 
 class FakeContainer:
@@ -71,3 +73,9 @@ def _fake_db() -> FakeContainer:
     set_state_container(state)  # pyright: ignore[reportArgumentType]
     set_players_container(players)  # pyright: ignore[reportArgumentType]
     return matches
+
+
+@pytest.fixture
+def fixed_mode() -> None:
+    """Start from an explicit Fixed Teams state (a fresh state defaults to shuffled)."""
+    _save_heat_state(HeatState(mode="fixed", tables=DEFAULT_TABLES_BY_MODE["fixed"]))

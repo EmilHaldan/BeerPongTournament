@@ -11,6 +11,7 @@ Phase 3 adds team-membership awareness:
 from __future__ import annotations
 
 from beerpong_api.dal._normalize import normalize_name
+from beerpong_api.dal.heat_state import get_state
 from beerpong_api.dal.matches import list_matches
 from beerpong_api.db.client import get_players_container, get_teams_container
 from beerpong_api.db.models import Player, PlayerCreate, Team
@@ -209,9 +210,7 @@ def _player_has_matches(player: Player) -> bool:
 
 def _player_in_current_lineup(player: Player) -> bool:
     """Return True if ``player`` is seated at a table of the current shuffled heat."""
-    from beerpong_api.dal.heat import _get_heat_state  # pyright: ignore[reportPrivateUsage]
-
-    state = _get_heat_state()
+    state = get_state()
     if state.mode != "shuffled":
         return False
     return any(

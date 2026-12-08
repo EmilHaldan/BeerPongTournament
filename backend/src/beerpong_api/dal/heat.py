@@ -7,14 +7,7 @@ Phase 2+ (cycle 2+): score-seeded round-robin for competitive matchmaking.
 
 from __future__ import annotations
 
-import logging
 from collections import defaultdict
-from collections.abc import Callable
-
-from azure.core import MatchConditions
-from azure.cosmos.exceptions import (
-    CosmosAccessConditionFailedError,  # pyright: ignore[reportMissingImports]
-)
 
 from beerpong_api.dal import knockout, shuffle
 from beerpong_api.dal.heat_flow import (
@@ -29,12 +22,12 @@ from beerpong_api.dal.heat_schedule import (
     ensure_forecast,
     refresh_schedule,
 )
+from beerpong_api.dal.heat_state import get_state, save_state, update_state_if
 from beerpong_api.dal.leaderboard import compute_leaderboard
 from beerpong_api.dal.matches import list_matches, reset_matches
 from beerpong_api.dal.players import list_players
 from beerpong_api.dal.teams import get_active_team_names
 from beerpong_api.dal.votes import clear_votes
-from beerpong_api.db.client import get_state_container
 from beerpong_api.db.models import (
     DEFAULT_APPG_MIN_GAMES,
     DEFAULT_MAX_CUPS,
@@ -52,94 +45,10 @@ from beerpong_api.db.models import (
     TournamentMode,
 )
 
-logger = logging.getLogger(__name__)
-
-_STATE_WRITE_ATTEMPTS = 3
-
-
-class HeatStateConflictError(Exception):
-    """A guarded heat-state write lost the etag race on every attempt (HTTP 503, retry)."""
-
-
-def _get_heat_state_versioned() -> tuple[HeatState, str | None]:
-    """Load the heat state plus its ``_etag`` (None when the container reports none)."""
-    container = get_state_container()
-    items = container.query_items(
-        query="SELECT * FROM c WHERE c.tournamentId = 'default'",
-        enable_cross_partition_query=False,
-    )
-    for item in items:  # pyright: ignore[reportUnknownVariableType, reportGeneralTypeIssues]
-        if item.get("id") == "heat_state":  # pyright: ignore[reportUnknownMemberType]
-            etag = item.get("_etag")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-            return HeatState(**item), (  # pyright: ignore[reportUnknownArgumentType]
-                str(etag) if etag else None  # pyright: ignore[reportUnknownArgumentType]
-            )
-    return HeatState(), None
-
-
-def _get_heat_state() -> HeatState:
-    """Load the current heat state from the DB, or return defaults."""
-    return _get_heat_state_versioned()[0]
-
-
-def _save_heat_state(state: HeatState) -> None:
-    """Persist the heat state document."""
-    container = get_state_container()
-    doc = state.model_dump(by_alias=True)
-    container.upsert_item(doc)
-
-
-def _save_heat_state_if_unchanged(state: HeatState, etag: str | None) -> bool:
-    """Persist ``state`` only if the stored document still carries ``etag``.
-
-    Returns False when someone else wrote in between (Cosmos answers 412). Without
-    an etag (a container that reports none, or no document yet) this is a plain upsert.
-    """
-    if etag is None:
-        _save_heat_state(state)
-        return True
-    try:
-        get_state_container().upsert_item(
-            state.model_dump(by_alias=True),
-            etag=etag,
-            match_condition=MatchConditions.IfNotModified,
-        )
-    except CosmosAccessConditionFailedError:
-        return False
-    return True
-
-
-def _update_state_if(
-    guard: Callable[[HeatState], bool],
-    update: Callable[[HeatState], HeatState],
-    *,
-    raise_on_conflict: bool = False,
-) -> tuple[HeatState, bool]:
-    """Guarded read-modify-write of the heat document: ``(latest_state, applied)``.
-
-    Re-reads the latest state, applies ``update`` only while ``guard`` holds for it, and
-    writes with an etag condition, so a concurrent writer can neither be clobbered nor
-    make this write apply twice. A lost race is retried against the new state (the guard
-    is re-evaluated); after repeated losses nothing is written and ``applied`` is False,
-    or ``HeatStateConflictError`` is raised when the caller cannot tolerate a silent miss
-    (``raise_on_conflict``). A guard that fails is never an error.
-    """
-    for _ in range(_STATE_WRITE_ATTEMPTS):
-        state, etag = _get_heat_state_versioned()
-        if not guard(state):
-            return state, False
-        updated = update(state)
-        if _save_heat_state_if_unchanged(updated, etag):
-            return updated, True
-    logger.warning("Heat state write lost the race %d times; giving up", _STATE_WRITE_ATTEMPTS)
-    if raise_on_conflict:
-        raise HeatStateConflictError("Heat state is busy; retry the request")
-    return _get_heat_state(), False
-
 
 def _set_state_fields(**fields: object) -> None:
     """Write only ``fields`` of the latest heat state (admin settings; etag-guarded)."""
-    _update_state_if(
+    update_state_if(
         lambda _state: True,
         lambda latest: latest.model_copy(update=fields),
         raise_on_conflict=True,
@@ -154,12 +63,12 @@ def _finish_write(*, draw_lineup: bool = False) -> HeatInfo:
 
 def get_current_heat() -> int:
     """Return the current heat number."""
-    return _get_heat_state().current_heat
+    return get_state().current_heat
 
 
 def get_mode() -> TournamentMode:
     """Return the current tournament mode (``shuffled`` for a fresh state)."""
-    return _get_heat_state().mode
+    return get_state().mode
 
 
 _BYE = "__BYE__"
@@ -259,7 +168,7 @@ def generate_matchups(
         if name not in score_map:
             score_map[name] = 0
 
-    tables = _get_heat_state().tables
+    tables = get_state().tables
     constrained = tables * 2 < n
     # An odd team count means one team must sit out every heat. Round-robin's
     # BYE padding silently drops a team without reporting it, so route odd
@@ -520,7 +429,7 @@ def get_heat_info() -> HeatInfo:
     ``knockout_blocked_reason``, ``knockout_warning``), in a knockout phase the semi-final
     still waiting for its own heat as ``next_matchups``, and the ``champion`` once complete.
     """
-    state = _get_heat_state()
+    state = get_state()
     if state.mode == "shuffled":
         view = build_shuffled_view(state)
         gate = knockout.evaluate_gate(view.state, view.players, view.matches)
@@ -555,7 +464,7 @@ def poll_heat_info() -> HeatInfo:
     write, so any number of clients polling at once advance the heat exactly once. It also
     finishes a knockout whose recorded Final lost its completing write.
     """
-    snapshot = _get_heat_state()  # one read shared by both self-healing steps
+    snapshot = get_state()  # one read shared by both self-healing steps
     auto_advance_if_due(snapshot)
     knockout.complete_if_final_recorded(raise_on_conflict=False, snapshot=snapshot)
     return get_heat_info()
@@ -601,7 +510,7 @@ def _get_fixed_heat_info(state: HeatState) -> HeatInfo:
         state.sitting_out = stored_sitting_out
         # A forecast computed before the lineup existed assumed nothing was scheduled.
         state.forecast_key = None
-        _save_heat_state(state)
+        save_state(state)
 
     # --- Pass 1: process stored matchups in order (preserving table numbers) ---
     for mu in base_matchups:
@@ -756,7 +665,7 @@ def advance_heat(last_heat: bool = False) -> HeatInfo:
     * ``phase == "finals"`` or ``"complete"`` — rejected with
       ``ValueError`` (bracket already at the last stage).
     """
-    state = _get_heat_state()
+    state = get_state()
 
     if state.phase == "semifinals":
         if state.mode == "shuffled":
@@ -777,7 +686,7 @@ def advance_heat(last_heat: bool = False) -> HeatInfo:
     state.stored_matchups = matchups
     state.sitting_out = sitting
     state.heat_timer_started_at = None
-    _save_heat_state(state)
+    save_state(state)
     return _finish_write()
 
 
@@ -815,7 +724,7 @@ def _advance_to_finals(state: HeatState) -> HeatInfo:
     state.sitting_out = []
     state.heat_timer_started_at = None
     state.cooldown_ends_at = None
-    _save_heat_state(state)
+    save_state(state)
     clear_votes()
     return _finish_write()
 
@@ -839,7 +748,7 @@ def start_knockout() -> HeatInfo:
     Shuffled mode seeds the top four players instead (``dal/knockout.py``): at least four
     active players with an APPG, no equal-games rule.
     """
-    state = _get_heat_state()
+    state = get_state()
     if state.mode == "shuffled":
         knockout.start_shuffled_knockout()
         return _finish_write()
@@ -898,7 +807,7 @@ def start_knockout() -> HeatInfo:
     state.sitting_out = []
     state.heat_timer_started_at = None
     state.cooldown_ends_at = None
-    _save_heat_state(state)
+    save_state(state)
     clear_votes()
     return _finish_write()
 
@@ -917,7 +826,7 @@ def set_frozen(frozen: bool) -> HeatInfo:
 
 def is_frozen() -> bool:
     """Return the current freeze state."""
-    return _get_heat_state().frozen
+    return get_state().frozen
 
 
 def reset_tournament() -> HeatInfo:
@@ -928,7 +837,7 @@ def reset_tournament() -> HeatInfo:
     separately at the route level so the drunk-replay path is a single
     admin action.
     """
-    state = _get_heat_state()
+    state = get_state()
     state.current_heat = 1
     state.stored_matchups = []
     state.sitting_out = []
@@ -943,7 +852,7 @@ def reset_tournament() -> HeatInfo:
     state.knockout_seed_player_ids = []
     state.knockout_pending = []
     state.frozen = False
-    _save_heat_state(state)
+    save_state(state)
     clear_votes()
     return _finish_write(draw_lineup=True)
 
@@ -961,7 +870,7 @@ def set_heat(heat_number: int) -> HeatInfo:
     Written conditionally onto the latest state, so a concurrent timer start or
     setting change is not clobbered.
     """
-    if _get_heat_state().phase != "regular":
+    if get_state().phase != "regular":
         _purge_knockout_matches()
     matches = list_matches()
     players = list_players()
@@ -995,7 +904,7 @@ def set_heat(heat_number: int) -> HeatInfo:
         suppressed = heat_number if is_heat_finished(rewound, matches) else None
         return rewound.model_copy(update={"cooldown_suppressed_heat": suppressed})
 
-    _update_state_if(lambda _latest: True, _rewind, raise_on_conflict=True)
+    update_state_if(lambda _latest: True, _rewind, raise_on_conflict=True)
     clear_votes()
     return _finish_write(draw_lineup=True)
 
@@ -1080,6 +989,6 @@ def switch_mode(mode: str) -> tuple[HeatInfo, int]:
     target: TournamentMode = "fixed" if mode == "fixed" else "shuffled"
 
     deleted = reset_matches()
-    _save_heat_state(_fresh_state_for_mode(target, _get_heat_state()))
+    save_state(_fresh_state_for_mode(target, get_state()))
     clear_votes()
     return _finish_write(draw_lineup=True), deleted

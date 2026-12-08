@@ -10,11 +10,8 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from beerpong_api.dal import heat, heat_flow, shuffle, votes
-from beerpong_api.dal.heat import (
-    _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-    _save_heat_state,  # pyright: ignore[reportPrivateUsage]
-)
+from beerpong_api.dal import heat_flow, heat_state, shuffle, votes
+from beerpong_api.dal.heat_state import get_state, save_state
 from beerpong_api.dal.players import create_player
 from beerpong_api.db.client import get_state_container
 from beerpong_api.db.models import HeatState, PlayerCreate
@@ -278,7 +275,7 @@ def test_concurrent_poll_during_advance_does_not_advance_twice(
         return advanced
 
     monkeypatch.setattr(heat_flow, "advance_shuffled_state", advance_with_rival_poll)
-    real_save = heat._save_heat_state_if_unchanged  # pyright: ignore[reportPrivateUsage]
+    real_save = heat_state.save_state_if_unchanged
     saves: list[tuple[int, bool]] = []
 
     def spy_save(state: HeatState, etag: str | None) -> bool:
@@ -288,7 +285,7 @@ def test_concurrent_poll_during_advance_does_not_advance_twice(
             saves.append((state.current_heat, saved))
         return saved
 
-    monkeypatch.setattr(heat, "_save_heat_state_if_unchanged", spy_save)
+    monkeypatch.setattr(heat_state, "save_state_if_unchanged", spy_save)
 
     data = _heat()
 
@@ -296,7 +293,7 @@ def test_concurrent_poll_during_advance_does_not_advance_twice(
     # Two pollers tried to write heat 2; the etag condition let exactly one through.
     assert sorted(saves) == [(2, False), (2, True)]
     assert data["current_heat"] == 2
-    assert _get_heat_state().current_heat == 2
+    assert get_state().current_heat == 2
 
 
 def test_poll_that_saw_an_older_heat_does_not_advance_a_newer_one(
@@ -311,24 +308,22 @@ def test_poll_that_saw_an_older_heat_does_not_advance_a_newer_one(
         advanced = real_advance(*args, **kwargs)
         if not rivals:
             # Meanwhile the tournament moved to heat 2, whose cooldown is already due as well.
-            latest = _get_heat_state()
+            latest = get_state()
             past = (clock.now - timedelta(seconds=1)).isoformat()
-            _save_heat_state(
-                latest.model_copy(update={"current_heat": 2, "cooldown_ends_at": past})
-            )
+            save_state(latest.model_copy(update={"current_heat": 2, "cooldown_ends_at": past}))
             rivals.append(2)
         return advanced
 
     monkeypatch.setattr(heat_flow, "advance_shuffled_state", advance_after_heat_moved_on)
 
     assert heat_flow.auto_advance_if_due() is False
-    assert _get_heat_state().current_heat == 2
+    assert get_state().current_heat == 2
 
 
 def test_cooldown_does_not_advance_outside_the_regular_phase(clock: Clock) -> None:
     _finish_current_heat()
-    state = _get_heat_state()
-    _save_heat_state(state.model_copy(update={"phase": "semifinals"}))
+    state = get_state()
+    save_state(state.model_copy(update={"phase": "semifinals"}))
     clock.advance(600)
 
     assert _heat()["current_heat"] == 1
@@ -336,8 +331,8 @@ def test_cooldown_does_not_advance_outside_the_regular_phase(clock: Clock) -> No
 
 
 def test_fixed_mode_poll_never_advances(clock: Clock, fixed_mode: None) -> None:
-    state = _get_heat_state()
-    _save_heat_state(
+    state = get_state()
+    save_state(
         state.model_copy(
             update={"cooldown_ends_at": (clock.now - timedelta(seconds=5)).isoformat()}
         )
@@ -455,11 +450,11 @@ def test_two_player_heat_needs_both_votes() -> None:
     """Knockout heats are 1v1: the rules are generic over the players in the heat."""
     ids = _add_players(4)
     _heat()  # the first read draws and stores the lineup
-    state = _get_heat_state()
+    state = get_state()
     matchup = state.stored_matchups[0].model_copy(
         update={"team1_player_ids": [ids[0]], "team2_player_ids": [ids[1]]}
     )
-    _save_heat_state(state.model_copy(update={"stored_matchups": [matchup]}))
+    save_state(state.model_copy(update={"stored_matchups": [matchup]}))
 
     assert _vote(ids[0]).json()["votes_required"] == 2
     assert _vote(ids[0]).json()["timer_started_at"] is None
@@ -534,7 +529,7 @@ def test_interleaved_deciding_votes_start_the_timer_once(
 
     assert nested == [200]
     # c's write landed first; b's conditional write lost the race and re-checked the guard.
-    assert _get_heat_state().heat_timer_started_at == started[0]
+    assert get_state().heat_timer_started_at == started[0]
     assert len(started) == 2
 
 
@@ -569,7 +564,7 @@ def test_start_next_clears_votes() -> None:
 
 def test_set_heat_clears_cooldown_and_votes(clock: Clock) -> None:
     _finish_current_heat()
-    state = _get_heat_state()
+    state = get_state()
     assert state.cooldown_ends_at is not None
     votes.put_vote(1, "ghost")
 
@@ -631,7 +626,7 @@ def _rewind_onto_finished_heat(clock: Clock) -> None:
     _finish_current_heat()
     assert client.post("/heat/start-next", headers=ADMIN).status_code == 200
     assert client.post("/heat/set", json={"heat": 1}, headers=ADMIN).status_code == 200
-    assert _get_heat_state().cooldown_suppressed_heat == 1
+    assert get_state().cooldown_suppressed_heat == 1
 
 
 def test_set_heat_onto_a_fully_scored_heat_sets_the_suppression_marker(clock: Clock) -> None:
@@ -652,7 +647,7 @@ def test_set_heat_onto_an_unscored_heat_leaves_no_suppression_marker(
 
     assert client.post("/heat/set", json={"heat": target}, headers=ADMIN).status_code == 200
 
-    assert _get_heat_state().cooldown_suppressed_heat is None
+    assert get_state().cooldown_suppressed_heat is None
 
 
 def test_set_heat_onto_a_partly_scored_heat_leaves_no_suppression_marker(clock: Clock) -> None:
@@ -663,7 +658,7 @@ def test_set_heat_onto_a_partly_scored_heat_leaves_no_suppression_marker(clock: 
 
     assert client.post("/heat/set", json={"heat": 1}, headers=ADMIN).status_code == 200
 
-    assert _get_heat_state().cooldown_suppressed_heat is None
+    assert get_state().cooldown_suppressed_heat is None
 
 
 def test_set_heat_clears_a_marker_left_on_an_earlier_heat(clock: Clock) -> None:
@@ -671,7 +666,7 @@ def test_set_heat_clears_a_marker_left_on_an_earlier_heat(clock: Clock) -> None:
 
     assert client.post("/heat/set", json={"heat": 5}, headers=ADMIN).status_code == 200
 
-    assert _get_heat_state().cooldown_suppressed_heat is None
+    assert get_state().cooldown_suppressed_heat is None
 
 
 def test_reset_clears_the_suppression_marker(clock: Clock) -> None:
@@ -679,7 +674,7 @@ def test_reset_clears_the_suppression_marker(clock: Clock) -> None:
 
     assert client.post("/admin/reset-tournament", headers=ADMIN).status_code == 200
 
-    assert _get_heat_state().cooldown_suppressed_heat is None
+    assert get_state().cooldown_suppressed_heat is None
 
 
 def test_advance_clears_the_suppression_marker(clock: Clock) -> None:
@@ -687,7 +682,7 @@ def test_advance_clears_the_suppression_marker(clock: Clock) -> None:
 
     assert client.post("/heat/start-next", headers=ADMIN).status_code == 200
 
-    assert _get_heat_state().cooldown_suppressed_heat is None
+    assert get_state().cooldown_suppressed_heat is None
 
 
 def test_mode_switch_clears_the_suppression_marker(clock: Clock) -> None:
@@ -695,4 +690,4 @@ def test_mode_switch_clears_the_suppression_marker(clock: Clock) -> None:
 
     assert client.post("/admin/mode", json={"mode": "shuffled"}, headers=ADMIN).status_code == 200
 
-    assert _get_heat_state().cooldown_suppressed_heat is None
+    assert get_state().cooldown_suppressed_heat is None

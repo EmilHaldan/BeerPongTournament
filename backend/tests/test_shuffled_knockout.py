@@ -11,10 +11,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from beerpong_api.dal import heat_flow, knockout, shuffle
-from beerpong_api.dal.heat import (
-    _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-    set_appg_min_games,
-)
+from beerpong_api.dal.heat import set_appg_min_games
+from beerpong_api.dal.heat_state import get_state
 from beerpong_api.dal.players import create_player
 from beerpong_api.db.client import get_container
 from beerpong_api.db.models import MatchResult, PlayerCreate
@@ -224,7 +222,7 @@ def test_start_knockout_one_table_plays_the_first_semifinal_alone() -> None:
     assert [_names(mu) for mu in data["next_matchups"]] == [("Ben", "Cal")]
     assert data["next_matchups"][0]["team1_player_ids"] == [ids["Ben"]]
     assert data["next_matchups"][0]["team2_player_ids"] == [ids["Cal"]]
-    assert _get_heat_state().knockout_pending[0].team1_name == "Ben"
+    assert get_state().knockout_pending[0].team1_name == "Ben"
 
 
 def test_start_knockout_clears_the_forecast_votes_timer_and_cooldown() -> None:
@@ -519,7 +517,7 @@ def test_a_final_whose_completing_write_was_lost_is_completed_by_the_next_poll()
     _score_ok(sf1)
     _score_ok(sf2)
     final = _advance().json()["matchups"][0]
-    state = _get_heat_state()
+    state = get_state()
     # The Final is stored but the freeze never landed (as after a lost conditional write).
     get_container().upsert_item(  # pyright: ignore[reportUnknownMemberType]
         MatchResult(
@@ -534,7 +532,7 @@ def test_a_final_whose_completing_write_was_lost_is_completed_by_the_next_poll()
             team2_player_ids=final["team2_player_ids"],
         ).model_dump(by_alias=True)
     )
-    assert _get_heat_state().phase == "finals"
+    assert get_state().phase == "finals"
 
     polled = _heat()
 
@@ -567,7 +565,7 @@ def test_set_heat_out_of_a_knockout_phase_rolls_back_to_the_regular_phase(stage:
     assert data["knockout_seed_player_ids"] == []
     assert data["matchups"], "the regular lineup is drawn again"
     assert all(m["phase"] == "regular" for m in client.get("/matches").json())
-    assert _get_heat_state().knockout_pending == []
+    assert get_state().knockout_pending == []
     assert data["champion"] is None
     assert data["knockout_allowed"] is True  # the bracket can be started again
 
@@ -575,11 +573,11 @@ def test_set_heat_out_of_a_knockout_phase_rolls_back_to_the_regular_phase(stage:
 def test_set_heat_rollback_from_a_one_table_bracket_drops_the_pending_semifinal() -> None:
     _ranked_players(tables=1)
     _start()
-    assert _get_heat_state().knockout_pending
+    assert get_state().knockout_pending
 
     client.post("/heat/set", json={"heat": 1}, headers=ADMIN)
 
-    state = _get_heat_state()
+    state = get_state()
     assert (state.phase, state.knockout_pending, state.knockout_seed_player_ids) == (
         "regular",
         [],
@@ -593,7 +591,7 @@ def test_reset_tournament_clears_every_shuffled_knockout_field() -> None:
 
     assert client.post("/admin/reset-tournament", headers=ADMIN).status_code == 200
 
-    state = _get_heat_state()
+    state = get_state()
     assert state.phase == "regular"
     assert state.knockout_seeds == []
     assert state.knockout_seed_player_ids == []

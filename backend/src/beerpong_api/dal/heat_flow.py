@@ -16,7 +16,8 @@
 Votes are separate documents (``dal/votes.py``). Everything here is written against
 "the players in the current heat", so knockout heats vote by the same rules.
 
-Functions import ``dal.heat`` lazily because ``dal.heat`` imports this module.
+Functions that need ``dal.heat`` (``get_heat_info``) import it lazily because ``dal.heat``
+imports this module; heat-state access goes through the leaf ``dal.heat_state``.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from datetime import UTC, datetime, timedelta
 
 from beerpong_api.dal import shuffle, votes
 from beerpong_api.dal.heat_schedule import advance_shuffled_state, refresh_schedule
+from beerpong_api.dal.heat_state import get_state, update_state_if
 from beerpong_api.dal.matches import list_matches
 from beerpong_api.dal.players import get_player_by_id, list_players
 from beerpong_api.db.models import HeatInfo, HeatState, MatchResult
@@ -134,9 +136,7 @@ def votes_view(state: HeatState) -> tuple[list[str], int]:
 
 def on_score_recorded() -> None:
     """After a shuffled score is stored: start the cooldown once the heat is fully scored."""
-    from beerpong_api.dal.heat import _get_heat_state  # pyright: ignore[reportPrivateUsage]
-
-    _start_cooldown_if_finished(_get_heat_state())
+    _start_cooldown_if_finished(get_state())
 
 
 def _start_cooldown_if_finished(snapshot: HeatState, *, healing: bool = False) -> None:
@@ -146,8 +146,6 @@ def _start_cooldown_if_finished(snapshot: HeatState, *, healing: bool = False) -
     has no cooldown and is still fully scored. ``healing`` is the poll path: it skips a
     heat an admin deliberately set (``cooldown_suppressed_heat``); a fresh score never does.
     """
-    from beerpong_api.dal.heat import _update_state_if  # pyright: ignore[reportPrivateUsage]
-
     if (
         not _has_cooldown_flow(snapshot)
         or snapshot.cooldown_ends_at is not None
@@ -167,7 +165,7 @@ def _start_cooldown_if_finished(snapshot: HeatState, *, healing: bool = False) -
             and is_heat_finished(latest, list_matches())
         )
 
-    _, applied = _update_state_if(
+    _, applied = update_state_if(
         _guard, lambda latest: latest.model_copy(update={"cooldown_ends_at": ends_at})
     )
     if applied:
@@ -177,16 +175,11 @@ def _start_cooldown_if_finished(snapshot: HeatState, *, healing: bool = False) -
 
 def on_score_removed() -> None:
     """After a score is deleted: drop the cooldown if the heat is no longer fully scored."""
-    from beerpong_api.dal.heat import (
-        _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-        _update_state_if,  # pyright: ignore[reportPrivateUsage]
-    )
-
-    snapshot = _get_heat_state()
+    snapshot = get_state()
     if snapshot.cooldown_ends_at is None or is_heat_finished(snapshot, list_matches()):
         return
     expected_heat = snapshot.current_heat
-    _update_state_if(
+    update_state_if(
         lambda latest: latest.current_heat == expected_heat and latest.cooldown_ends_at is not None,
         lambda latest: latest.model_copy(update={"cooldown_ends_at": None}),
     )
@@ -211,12 +204,7 @@ def auto_advance_if_due(snapshot: HeatState | None = None) -> bool:
     ``snapshot`` is a heat state the caller just read (a poll shares one read between its
     self-healing steps); every write re-reads and guards against the latest state anyway.
     """
-    from beerpong_api.dal.heat import (
-        _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-        _update_state_if,  # pyright: ignore[reportPrivateUsage]
-    )
-
-    snapshot = _get_heat_state() if snapshot is None else snapshot
+    snapshot = get_state() if snapshot is None else snapshot
     if snapshot.cooldown_ends_at is None:
         # No-op unless the heat is finished (and was not rewound onto by an admin).
         _start_cooldown_if_finished(snapshot, healing=True)
@@ -235,7 +223,7 @@ def auto_advance_if_due(snapshot: HeatState | None = None) -> bool:
             and is_heat_finished(latest, list_matches())
         )
 
-    advanced, applied = _update_state_if(
+    advanced, applied = update_state_if(
         _guard,
         lambda latest: advance_shuffled_state(latest, list_players(), list_matches()),
     )
@@ -260,12 +248,9 @@ def cast_vote(player_id: str, vote: bool) -> HeatInfo:
     unknown player. Once the heat timer is running further votes are ignored.
     The deciding vote starts the timer.
     """
-    from beerpong_api.dal.heat import (
-        _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-        get_heat_info,
-    )
+    from beerpong_api.dal.heat import get_heat_info
 
-    state = _get_heat_state()
+    state = get_state()
     if state.mode != "shuffled":
         raise VotingError(NOT_SHUFFLED_MESSAGE)
     if get_player_by_id(player_id) is None:
@@ -285,7 +270,7 @@ def cast_vote(player_id: str, vote: bool) -> HeatInfo:
     else:
         votes.remove_vote(heat, player_id)
 
-    latest = _get_heat_state()
+    latest = get_state()
     if latest.current_heat != heat:
         # The heat moved on while this vote was in flight: it belongs to nobody.
         votes.remove_vote(heat, player_id)
@@ -297,8 +282,6 @@ def cast_vote(player_id: str, vote: bool) -> HeatInfo:
 
 
 def _start_timer_if_decided(state: HeatState) -> None:
-    from beerpong_api.dal.heat import _update_state_if  # pyright: ignore[reportPrivateUsage]
-
     voters, required = votes_view(state)
     if required == 0 or len(voters) < required:
         return
@@ -312,7 +295,7 @@ def _start_timer_if_decided(state: HeatState) -> None:
         )
 
     # A lost race raises (HTTP 503): the vote is stored, so the voter's retry re-decides it.
-    _update_state_if(
+    update_state_if(
         _guard,
         lambda latest: latest.model_copy(update={"heat_timer_started_at": timer_start_iso()}),
         raise_on_conflict=True,

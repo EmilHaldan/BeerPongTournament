@@ -10,7 +10,7 @@ from azure.cosmos.exceptions import (
     CosmosResourceNotFoundError,
 )
 
-from beerpong_api.dal.heat import _save_heat_state  # pyright: ignore[reportPrivateUsage]
+from beerpong_api.dal.heat_state import save_state
 from beerpong_api.db.client import (
     set_container,
     set_players_container,
@@ -98,4 +98,4 @@ def _fake_db() -> FakeContainer:
 @pytest.fixture
 def fixed_mode() -> None:
     """Start from an explicit Fixed Teams state (a fresh state defaults to shuffled)."""
-    _save_heat_state(HeatState(mode="fixed", tables=DEFAULT_TABLES_BY_MODE["fixed"]))
+    save_state(HeatState(mode="fixed", tables=DEFAULT_TABLES_BY_MODE["fixed"]))

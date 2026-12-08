@@ -10,11 +10,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from beerpong_api.dal import shuffle
-from beerpong_api.dal.heat import (
-    _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-    _save_heat_state,  # pyright: ignore[reportPrivateUsage]
-    generate_matchups,
-)
+from beerpong_api.dal.heat import generate_matchups
+from beerpong_api.dal.heat_state import get_state, save_state
 from beerpong_api.dal.matches import list_matches
 from beerpong_api.dal.players import create_player, list_players
 from beerpong_api.dal.teams import create_team
@@ -72,7 +69,7 @@ def test_shuffled_forecast_is_persisted_on_heat_state() -> None:
 
     data = _heat()
 
-    state = _get_heat_state()
+    state = get_state()
     assert [mu.model_dump() for mu in state.next_matchups] == data["next_matchups"]
     assert state.next_sitting_out == data["next_sitting_out_player_ids"]
     assert state.forecast_key
@@ -88,7 +85,7 @@ def test_shuffled_forecast_is_recomputed_when_a_player_is_toggled_inactive() -> 
 
     # Persisted by the toggle itself, before any further GET /heat.
     assert resp.status_code == 200
-    persisted = _get_heat_state()
+    persisted = get_state()
     assert victim not in {pid for mu in persisted.next_matchups for pid in mu.team1_player_ids}
     assert victim not in {pid for mu in persisted.next_matchups for pid in mu.team2_player_ids}
     assert victim not in persisted.next_sitting_out
@@ -178,7 +175,7 @@ def test_reset_tournament_redraws_the_lineup_and_forecast_from_scratch() -> None
     assert data["current_heat"] == 1
     assert all(not mu["recorded"] for mu in data["matchups"])
     assert data["next_matchups"]
-    state = _get_heat_state()
+    state = get_state()
     assert state.forecast_key == shuffle.inputs_key(state, list_players(), list_matches())
 
 
@@ -186,7 +183,7 @@ def test_reset_tournament_redraws_the_lineup_and_forecast_from_scratch() -> None
 
 
 def _fixed_state(tables: int) -> None:
-    _save_heat_state(HeatState(mode="fixed", tables=tables))
+    save_state(HeatState(mode="fixed", tables=tables))
 
 
 def _register_team(name: str) -> None:
@@ -250,7 +247,7 @@ def test_fixed_forecast_is_persisted_and_stable_across_reads() -> None:
     second = _heat()
 
     assert first["next_matchups"] == second["next_matchups"]
-    state = _get_heat_state()
+    state = get_state()
     assert [mu.model_dump() for mu in state.next_matchups] == first["next_matchups"]
     assert state.forecast_key
 

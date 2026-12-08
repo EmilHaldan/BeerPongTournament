@@ -10,9 +10,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from beerpong_api.dal.heat import (
-    _get_heat_state,  # pyright: ignore[reportPrivateUsage] -- same-package accessor, as in dal/matches.py; public accessor deferred until story B reworks dal/heat.py
-)
+from beerpong_api.dal.heat_state import get_appg_min_games
 from beerpong_api.dal.matches import list_matches
 from beerpong_api.dal.players import list_players
 from beerpong_api.db.models import MatchResult, Player, PlayerLeaderboardEntry
@@ -151,7 +149,7 @@ def compute_player_leaderboard(
             sorted(orphan_ids),
         )
 
-    threshold = _get_heat_state().appg_min_games if appg_min_games is None else appg_min_games
+    threshold = get_appg_min_games() if appg_min_games is None else appg_min_games
     entries = [
         _build_entry(by_id[player_id], tally, threshold) for player_id, tally in tallies.items()
     ]

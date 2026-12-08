@@ -94,6 +94,17 @@ python -m http.server 3000
 
 Open `http://localhost:3000`. By default, `config.js` points the API URL to `http://localhost:8000`.
 
+#### Frontend tests
+
+The pure helpers (HTML escaping, team-member resolution, heat-flow clock/countdown/vote/knockout logic) have unit tests that use only Node's built-in test runner - no npm install, no `package.json`. Node 22 or newer is required, because the quoted glob form `node --test "tests/*.test.js"` is only expanded by Node itself from v21 on (22 is the first LTS with it).
+
+```bash
+cd frontend
+just test                       # or: node --test "tests/*.test.js"
+```
+
+The browser scripts are plain `<script>` files; the helpers are exposed to the tests through a guarded `module.exports` at the bottom of `shuffled.js` and `heatflow.js` (a no-op in the browser), and `tests/support/browserGlobals.js` supplies the few globals they read. CI does not run these tests yet.
+
 ## Deployment
 
 ### Prerequisites
@@ -128,7 +139,7 @@ Run the **Destroy Infrastructure** workflow (Actions -> Destroy Infrastructure -
 
 ## API Reference
 
-All admin-protected endpoints require an `X-Admin-Token` header matching the `ADMIN_TOKEN` env var. Non-admin endpoints are public.
+All admin-protected endpoints require an `X-Admin-Token` header matching the `ADMIN_TOKEN` env var. Non-admin endpoints are public. All admin endpoints return 403 for a missing or wrong token (never 401 or 422).
 
 ### Health
 

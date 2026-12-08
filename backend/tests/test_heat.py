@@ -3,7 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from beerpong_api.dal.heat import _save_heat_state  # pyright: ignore[reportPrivateUsage]
+from beerpong_api.dal.heat_state import save_state
 from beerpong_api.db.models import HeatState
 from beerpong_api.main import app
 from beerpong_api.settings import get_settings
@@ -19,7 +19,7 @@ _LEGACY_FIXED_TABLES = 8
 
 @pytest.fixture(autouse=True)
 def _fixed_mode_state(_fake_db: object) -> None:
-    _save_heat_state(HeatState(mode="fixed", tables=_LEGACY_FIXED_TABLES))
+    save_state(HeatState(mode="fixed", tables=_LEGACY_FIXED_TABLES))
 
 
 def _register_team(name: str, members: list[str]) -> None:

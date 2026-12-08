@@ -10,10 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from beerpong_api.dal import heat_schedule, shuffle
-from beerpong_api.dal.heat import (
-    _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-    _save_heat_state,  # pyright: ignore[reportPrivateUsage]
-)
+from beerpong_api.dal.heat_state import get_state, save_state
 from beerpong_api.dal.matches import DuplicateMatchError, insert_match, list_matches
 from beerpong_api.dal.players import create_player, list_players
 from beerpong_api.dal.teams import create_team
@@ -222,7 +219,7 @@ def test_get_heat_shuffled_ignores_fixed_teams_after_mode_switch() -> None:
     assert data["mode"] == "shuffled"
     assert {mu["team1_name"] for mu in data["matchups"]} != {"Alpha", "Beta"}
     assert all(mu["team1_player_ids"] for mu in data["matchups"])
-    assert all(mu.team1_player_ids for mu in _get_heat_state().stored_matchups)
+    assert all(mu.team1_player_ids for mu in get_state().stored_matchups)
 
 
 def test_set_heat_in_shuffled_mode_draws_a_stable_lineup_for_that_heat() -> None:
@@ -394,14 +391,14 @@ def test_post_match_with_no_stored_lineup_generates_one_and_validates_against_it
     _add_players(4)
     shuffle.set_rng(random.Random(5))
     peek = _heat()["matchups"][0]
-    state = _get_heat_state()
-    _save_heat_state(state.model_copy(update={"stored_matchups": [], "sitting_out": []}))
+    state = get_state()
+    save_state(state.model_copy(update={"stored_matchups": [], "sitting_out": []}))
     shuffle.set_rng(random.Random(5))  # same draw as the peek
 
     resp = _score(peek)
 
     assert resp.status_code == 201
-    assert _get_heat_state().stored_matchups
+    assert get_state().stored_matchups
 
 
 def test_post_match_in_fixed_mode_ignores_client_supplied_player_ids(fixed_mode: None) -> None:
@@ -467,7 +464,7 @@ def test_reshuffle_recomputes_the_forecast_for_the_new_lineup() -> None:
 
     # The forecast assumes the new lineup is played: its two sitters (0 games) come first.
     assert set(after["sitting_out_player_ids"]) <= _playing_ids(after["next_matchups"])
-    state = _get_heat_state()
+    state = get_state()
     assert state.forecast_key == shuffle.inputs_key(state, list_players(), list_matches())
 
 
@@ -729,7 +726,7 @@ def test_overlay_shows_a_match_with_different_players_as_its_own_row() -> None:
     _add_players(8)
     _set_tables(2)
     first = _heat()
-    state = _get_heat_state()
+    state = get_state()
     # Corrupt the stored lineup so table 1 no longer matches the recorded game.
     assert _score(first["matchups"][0]).status_code == 201
     swapped = [
@@ -741,7 +738,7 @@ def test_overlay_shows_a_match_with_different_players_as_its_own_row() -> None:
         ),
         state.stored_matchups[1],
     ]
-    _save_heat_state(state.model_copy(update={"stored_matchups": swapped}))
+    save_state(state.model_copy(update={"stored_matchups": swapped}))
 
     data = _heat()
 
@@ -808,13 +805,13 @@ def test_reset_and_mode_switch_draw_the_lineup_at_the_write_event(
     _heat()
 
     assert client.post("/admin/reset-tournament", headers=ADMIN).status_code == 200
-    state = _get_heat_state()
+    state = get_state()
     assert state.stored_matchups
     assert state.forecast_key is not None
 
     assert client.post("/admin/mode", json={"mode": "fixed"}, headers=ADMIN).status_code == 200
     assert client.post("/admin/mode", json={"mode": "shuffled"}, headers=ADMIN).status_code == 200
-    state = _get_heat_state()
+    state = get_state()
     assert state.stored_matchups
     writes = _StateWrites(monkeypatch)
     _heat()
@@ -826,7 +823,7 @@ def test_get_heat_fallback_keeps_a_concurrently_written_timer(
 ) -> None:
     _set_tables(2)  # first, so no lineup is drawn yet when the players arrive
     _add_players(8)
-    assert not _get_heat_state().stored_matchups
+    assert not get_state().stored_matchups
     injected = "2026-01-01T00:00:00+00:00"
     real_list_players = heat_schedule.list_players
     fired = False
@@ -836,8 +833,8 @@ def test_get_heat_fallback_keeps_a_concurrently_written_timer(
         players = real_list_players()
         if not fired:
             fired = True  # the admin starts the timer after this poll read its state
-            latest = _get_heat_state()
-            _save_heat_state(latest.model_copy(update={"heat_timer_started_at": injected}))
+            latest = get_state()
+            save_state(latest.model_copy(update={"heat_timer_started_at": injected}))
         return players
 
     monkeypatch.setattr(heat_schedule, "list_players", _list_players_with_concurrent_write)
@@ -845,7 +842,7 @@ def test_get_heat_fallback_keeps_a_concurrently_written_timer(
     data = _heat()
 
     assert fired
-    state = _get_heat_state()
+    state = get_state()
     assert data["timer_started_at"] == injected
     assert state.heat_timer_started_at == injected
     assert state.stored_matchups  # the fallback still stored its lineup
@@ -862,7 +859,7 @@ def test_forecast_is_computed_for_a_lineup_drawn_after_an_early_empty_poll() -> 
 
     assert len(data["matchups"]) == 2
     assert data["next_matchups"]
-    state = _get_heat_state()
+    state = get_state()
     assert state.forecast_key == shuffle.inputs_key(state, list_players(), list_matches())
 
 
@@ -885,7 +882,7 @@ def test_get_heat_forecast_fallback_keeps_a_concurrently_written_timer(
     _add_players(10)
     _set_tables(2)
     _heat()
-    _save_heat_state(_get_heat_state().model_copy(update={"forecast_key": None}))
+    save_state(get_state().model_copy(update={"forecast_key": None}))
     injected = "2026-01-01T00:00:00+00:00"
     real_list_matches = heat_schedule.list_matches
     fired = False
@@ -895,8 +892,8 @@ def test_get_heat_forecast_fallback_keeps_a_concurrently_written_timer(
         matches = real_list_matches()
         if not fired:
             fired = True
-            latest = _get_heat_state()
-            _save_heat_state(latest.model_copy(update={"heat_timer_started_at": injected}))
+            latest = get_state()
+            save_state(latest.model_copy(update={"heat_timer_started_at": injected}))
         return matches
 
     monkeypatch.setattr(heat_schedule, "list_matches", _list_matches_with_concurrent_write)
@@ -905,7 +902,7 @@ def test_get_heat_forecast_fallback_keeps_a_concurrently_written_timer(
 
     assert fired
     assert data["timer_started_at"] == injected
-    state = _get_heat_state()
+    state = get_state()
     assert state.heat_timer_started_at == injected
     assert state.forecast_key is not None
     assert state.next_matchups
@@ -916,7 +913,7 @@ def test_get_heat_persisted_lineup_wins_over_a_fresh_draw(
 ) -> None:
     _set_tables(2)  # first, so no lineup is drawn yet when the players arrive
     _add_players(12)
-    state = _get_heat_state()
+    state = get_state()
     assert not state.stored_matchups
     shuffle.set_rng(random.Random(1))
     winner = shuffle.generate_lineup(state, list_players(), [])
@@ -931,8 +928,8 @@ def test_get_heat_persisted_lineup_wins_over_a_fresh_draw(
         players = real_list_players()
         if not fired:
             fired = True  # another phone persisted its draw while this poll was generating
-            _save_heat_state(
-                _get_heat_state().model_copy(
+            save_state(
+                get_state().model_copy(
                     update={"stored_matchups": winner.matchups, "sitting_out": winner.sitting_out}
                 )
             )
@@ -944,7 +941,7 @@ def test_get_heat_persisted_lineup_wins_over_a_fresh_draw(
     data = _heat()
 
     assert fired
-    persisted = _get_heat_state()
+    persisted = get_state()
     assert persisted.stored_matchups == winner.matchups
     assert _lineup_signature(data["matchups"]) == _model_signature(winner.matchups)
     assert data["sitting_out_player_ids"] == winner.sitting_out
@@ -956,7 +953,7 @@ def test_get_heat_loads_players_and_matches_once_per_poll(
     _add_players(10)
     _set_tables(2)
     _heat()
-    _save_heat_state(_get_heat_state().model_copy(update={"forecast_key": None}))
+    save_state(get_state().model_copy(update={"forecast_key": None}))
     calls = {"players": 0, "matches": 0}
     real_players, real_matches = heat_schedule.list_players, heat_schedule.list_matches
 

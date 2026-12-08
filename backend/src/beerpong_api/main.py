@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from beerpong_api.api.routes import router
-from beerpong_api.dal.heat import HeatStateConflictError
+from beerpong_api.dal.heat_state import HeatStateConflictError
 from beerpong_api.db.client import init_db, init_local_db
 from beerpong_api.settings import get_settings
 

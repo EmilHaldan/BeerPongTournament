@@ -18,18 +18,25 @@ function _matchupKey(a, b) {
 (() => {
   const container = document.getElementById("heat-matchups");
   if (!container) return;
+  const toggleCard = (card) => {
+    const key = card.getAttribute("data-matchup-key");
+    if (!key) return;
+    if (expandedMatchups.has(key)) expandedMatchups.delete(key);
+    else expandedMatchups.add(key);
+    syncExpandedCards(container);
+  };
   container.addEventListener("click", (e) => {
     const card = e.target.closest(".matchup-card");
     if (!card || !container.contains(card)) return;
-    const key = card.getAttribute("data-matchup-key");
-    if (!key) return;
-    if (expandedMatchups.has(key)) {
-      expandedMatchups.delete(key);
-      card.setAttribute("data-expanded", "false");
-    } else {
-      expandedMatchups.add(key);
-      card.setAttribute("data-expanded", "true");
-    }
+    toggleCard(card);
+  });
+  // The cards are role="button": Enter and Space must work too.
+  container.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const card = e.target.closest(".matchup-card");
+    if (!card || card !== e.target || !container.contains(card)) return;
+    e.preventDefault();
+    toggleCard(card);
   });
 })();
 
@@ -331,6 +338,11 @@ function showSuccess() {
 // ── Leaderboard ──────────────────────────────────────────────────────
 
 async function loadLeaderboard() {
+  // Shuffled mode ranks players. The team leaderboard would list ephemeral
+  // "A & B" pairs as teams, so it is never even fetched there; and while the
+  // mode is still unknown we do not guess.
+  if (isShuffledMode()) return loadPlayerLeaderboard();
+  if (document.body.dataset.mode !== MODE_FIXED) return;
   try {
     const resp = await fetch(API_BASE_URL + "/leaderboard");
     if (!resp.ok) throw new Error("Failed to load leaderboard");
@@ -366,17 +378,29 @@ function renderLeaderboard(entries) {
   applyTeamHighlight();
 }
 
+// Escapes quotes as well as <, > and &, so the result is safe both as element
+// text and inside a double- or single-quoted attribute value.
+const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+
 function escapeHtml(text) {
-  const d = document.createElement("div");
-  d.textContent = text;
-  return d.innerHTML;
+  if (text === null || text === undefined) return "";
+  return String(text).replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
 }
 
 // ── Score Animation ──────────────────────────────────────────────────
 
-async function showScoreAnimation(t1Name, t1Cups, t2Name, t2Cups) {
+// `isPerPlayer` (shuffled): the "+1 / -1" merges into each player's points for
+// this game; there is no team total to count up to, so the animation ends there.
+async function showScoreAnimation(t1Name, t1Cups, t2Name, t2Cups, { isPerPlayer = false } = {}) {
   const overlay = document.getElementById("score-animation-overlay");
   const delay = (ms) => new Promise(r => setTimeout(r, ms));
+
+  // Motion-sensitive users skip the ~8s overlay: confirm and go to the board.
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    showSuccess();
+    document.querySelector('[data-tab="scoreboard"]').click();
+    return;
+  }
 
   let t1Adj = 0, t2Adj = 0;
   if (t1Cups > t2Cups) { t1Adj = 1; t2Adj = -1; }
@@ -388,8 +412,8 @@ async function showScoreAnimation(t1Name, t1Cups, t2Name, t2Cups) {
   // Fetch current leaderboard to get total scores (already includes this match)
   let t1Total = 0, t2Total = 0;
   try {
-    const resp = await fetch(API_BASE_URL + "/leaderboard");
-    if (resp.ok) {
+    const resp = isPerPlayer ? null : await fetch(API_BASE_URL + "/leaderboard");
+    if (resp && resp.ok) {
       const board = await resp.json();
       for (const e of board) {
         if (e.team_name === t1Name) t1Total = e.total_score;
@@ -482,8 +506,18 @@ async function showScoreAnimation(t1Name, t1Cups, t2Name, t2Cups) {
   cups2.textContent = t2MatchScore;
   cups1.className = "score-anim-cups bounce";
   cups2.className = "score-anim-cups bounce";
-  $$(".score-anim-cups-label").forEach(e => e.textContent = "match score");
+  $$(".score-anim-cups-label").forEach(e => e.textContent = isPerPlayer ? "points each" : "match score");
   await delay(1200);
+
+  if (isPerPlayer) {
+    await delay(800);
+    overlay.classList.add("fade-out");
+    await delay(600);
+    overlay.classList.add("hidden");
+    overlay.classList.remove("fade-out");
+    document.querySelector('[data-tab="scoreboard"]').click();
+    return;
+  }
 
   // ── Phase 5: Previous total slides up from bottom ──
   $$(".score-anim-total").forEach(e => e.classList.add("slide-up"));
@@ -520,6 +554,10 @@ async function showScoreAnimation(t1Name, t1Cups, t2Name, t2Cups) {
 document.getElementById("match-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.target;
+  if (isShuffledMode()) {
+    await submitShuffledMatch(form);
+    return;
+  }
   const body = {
     team1_name: form.team1_name.value.trim(),
     team2_name: form.team2_name.value.trim(),
@@ -579,10 +617,12 @@ function renderMatches(matches) {
     .map(
       (m) => `
     <tr>
-      <td>${escapeHtml(m.team1_name)}</td>
+      <td>${historyTeamHtml(m.team1_name, m.team1_player_ids)}</td>
       <td class="score-cell">${m.team1_score} - ${m.team2_score}</td>
-      <td>${escapeHtml(m.team2_name)}</td>
-      <td class="score-cell">${m.phase === "semifinals" ? "SF" : m.phase === "finals" ? "F" : m.heat}</td>
+      <td>${historyTeamHtml(m.team2_name, m.team2_player_ids)}</td>
+      <td class="score-cell">${m.phase === "semifinals" ? "SF" : m.phase === "finals" ? "F" : m.heat}${
+        Number.isInteger(m.table) ? `<span class="cell-sub">Table ${m.table}</span>` : ""
+      }</td>
       <td class="date-cell">${formatDate(m.created_at)}</td>
       <td><button class="btn-delete" onclick="deleteMatch('${m.id}')">✕</button></td>
     </tr>`
@@ -692,7 +732,7 @@ function renderRegisteredPlayers(players, teams) {
   const tbody = document.getElementById("players-body");
   const safePlayers = (players || []).slice();
   if (safePlayers.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="4" class="empty-msg">No players registered yet</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="empty-msg">No players registered yet</td></tr>';
     return;
   }
   // Sort by name using the default locale — handles Danish Æ/Ø/Å correctly.
@@ -703,7 +743,15 @@ function renderRegisteredPlayers(players, teams) {
         const teamName = _teamNameByPlayerId(teams || [], p.team_id);
         // Treat both "no team_id" and "team_id points at a missing team" as unassigned.
         const unassigned = !p.team_id || !teamName;
-        const rowCls = unassigned ? ' class="player-unassigned"' : '';
+        // Inactive state matters in shuffled mode only; "unassigned" in fixed mode
+        // only. The CSS keys the dimming off body[data-mode], so a mode flip needs
+        // no re-render.
+        const isActive = p.active !== false;
+        const rowClasses = [unassigned ? "player-unassigned" : "", isActive ? "" : "player-inactive"]
+          .filter(Boolean)
+          .join(" ");
+        const rowCls = rowClasses ? ` class="${rowClasses}"` : '';
+        const statusCell = `<td class="player-status-cell shuffled-only"><span class="status-pill ${isActive ? "is-active" : "is-inactive"}">${isActive ? "In rotation" : "Inactive"}</span></td>`;
         const checked = highlightedPlayer === p.name ? "checked" : "";
         const teamCell = unassigned
           ? '<td class="player-team-cell fixed-only muted">Unassigned</td>'
@@ -713,7 +761,8 @@ function renderRegisteredPlayers(players, teams) {
       <td>${i + 1}</td>
       <td class="player-name-cell" data-player="${escapeHtml(p.name)}">${escapeHtml(p.name)}</td>
       ${teamCell}
-      <td><input type="checkbox" class="player-check" data-player="${escapeHtml(p.name)}" data-team="${escapeHtml(teamName)}" ${checked} /></td>
+      ${statusCell}
+      <td><input type="checkbox" class="player-check" aria-label="This is me: ${escapeHtml(p.name)}" data-player="${escapeHtml(p.name)}" data-team="${escapeHtml(teamName)}" ${checked} /></td>
     </tr>`;
       }
     )
@@ -806,16 +855,25 @@ async function loadHeatInfo() {
 
     renderHeatInfo(data);
   } catch (err) {
+    showNeutralLabels();
     showError("Could not load heat info: " + err.message);
   }
 }
 
 function startHeatPolling() {
   loadHeatInfo();
-  loadMatches();
+  if (!isShuffledMode()) loadMatches();
   stopHeatPolling();
+  let tick = 0;
   heatPollInterval = setInterval(() => {
+    tick += 1;
     loadHeatInfo();
+    if (isShuffledMode()) {
+      // Tile stats come from the player leaderboard, which changes only when a
+      // score lands: a slower refresh is plenty.
+      if (tick % STATS_REFRESH_TICKS === 0) loadPlayerStats().then(rerenderShuffledHeat);
+      return;
+    }
     // Refresh matches cache each tick so _teamCupStats has real numbers —
     // otherwise the matchup-card expansion renders 0.0 until the user
     // visits the Matches tab.
@@ -945,14 +1003,25 @@ function renderHeatInfo(heatInfo) {
     rulesMinutesEl.textContent = heatMinutes;
   }
 
+  if (heatInfo.mode === MODE_SHUFFLED) {
+    renderShuffledHeat(heatInfo);
+  } else {
+    renderFixedHeat(heatInfo);
+  }
+  renderNextHeat(heatInfo);
+
+  applyTeamHighlight();
+}
+
+function renderFixedHeat(heatInfo) {
   const container = document.getElementById("heat-matchups");
 
   if (!heatInfo.matchups || heatInfo.matchups.length === 0) {
-    container.innerHTML = '<p class="empty-msg">No matchups available – register more teams</p>';
+    commitHeatHtml(container, '<p class="empty-msg">No matchups available – register more teams</p>');
     return;
   }
 
-  container.innerHTML = heatInfo.matchups
+  const cardsHtml = heatInfo.matchups
     .map(
       (m, idx) => {
         // Underdog (team2, lower pts) goes on the left as Red (starts first)
@@ -990,7 +1059,6 @@ function renderHeatInfo(heatInfo) {
           <div>Min Cups: ${s.min}</div>
           <div>Max Cups: ${s.max}</div>`;
         const matchupKey = _matchupKey(redName, blueName);
-        const isExpanded = expandedMatchups.has(matchupKey) ? "true" : "false";
         const renderMembers = (teamName) => {
           const team = (teamsCache || []).find(t => t.name === teamName);
           if (!team || !team.member_ids || team.member_ids.length === 0) return "";
@@ -1004,7 +1072,7 @@ function renderHeatInfo(heatInfo) {
         const redMembers = renderMembers(redName);
         const blueMembers = renderMembers(blueName);
         return `
-    <div class="matchup-card ${recordedClass} ${winnerClass}" data-expanded="${isExpanded}" data-matchup-key="${escapeHtml(matchupKey)}">
+    <div class="matchup-card ${recordedClass} ${winnerClass}" role="button" tabindex="0" aria-expanded="false" data-expanded="false" data-matchup-key="${escapeHtml(matchupKey)}">
       <div class="matchup-team red-side">
         <div class="matchup-name-row"><span class="matchup-name">${escapeHtml(redName)}</span></div>
         <div class="matchup-members">${redMembers}</div>
@@ -1030,10 +1098,10 @@ function renderHeatInfo(heatInfo) {
   // Summary line
   const total = heatInfo.teams_recorded.length + heatInfo.teams_not_recorded.length;
   const recorded = heatInfo.teams_recorded.length;
-  container.innerHTML += `
+  commitHeatHtml(container, cardsHtml + `
     <div class="heat-summary">
       <span>${recorded} / ${total} teams recorded</span>
-    </div>`;
+    </div>`);
 
   // Sitting-out section
   const sittingSection = document.getElementById("heat-sitting-out");
@@ -1042,16 +1110,17 @@ function renderHeatInfo(heatInfo) {
   if (sittingSection && sittingList) {
     if (sitting.length === 0) {
       sittingSection.classList.add("hidden");
-      sittingList.innerHTML = "";
+      setHtmlIfChanged(sittingList, "");
     } else {
       sittingSection.classList.remove("hidden");
-      sittingList.innerHTML = sitting
-        .map((name) => `<li data-team="${escapeHtml(name)}">${escapeHtml(name)}</li>`)
-        .join("");
+      setHtmlIfChanged(
+        sittingList,
+        sitting
+          .map((name) => `<li data-team="${escapeHtml(name)}">${escapeHtml(name)}</li>`)
+          .join(""),
+      );
     }
   }
-
-  applyTeamHighlight();
 }
 
 let _lastHeatSignature = "";
@@ -1088,6 +1157,10 @@ async function loadCurrentHeat() {
     if (Number.isInteger(data.max_cups) && data.max_cups > 0) {
       _syncScoreDropdowns(data.max_cups);
     }
+    if (data.mode === MODE_SHUFFLED) {
+      syncRegisterShuffled(data);
+      return;
+    }
     const phase = data.phase || "regular";
     if (phase === "semifinals") {
       knockoutActiveTeams = Array.isArray(data.knockout_seeds)
@@ -1113,7 +1186,10 @@ async function loadCurrentHeat() {
       populateTeamDropdowns();
     }
   } catch (err) {
-    // Silently fall back to 1
+    // Fall back to heat 1 for the locked field; the server still decides the
+    // real heat on submit. Say why in the console instead of failing silently.
+    console.warn("Could not load the current heat:", err);
+    showNeutralLabels();
     document.getElementById("heat").value = 1;
   }
 }
@@ -1937,6 +2013,11 @@ function applyTeamHighlight() {
       if (el.dataset.team === highlightedTeam) el.classList.add(cls);
     });
 
+    // Next-heat forecast (fixed mode: team names)
+    document.querySelectorAll(".next-team[data-team]").forEach(el => {
+      if (el.dataset.team === highlightedTeam) el.classList.add(cls);
+    });
+
     // Register Score dropdowns — glow the select when the active value matches
     ["team1_name", "team2_name"].forEach(id => {
       const sel = document.getElementById(id);
@@ -1953,7 +2034,13 @@ function applyTeamHighlight() {
     document.querySelectorAll("#players-body .player-name-cell").forEach(el => {
       if (el.dataset.player === highlightedPlayer) el.classList.add(cls);
     });
+    // Shuffled mode: individual names in heat tiles, the forecast, the
+    // scoreboard, history and the Register Score lineup.
+    document.querySelectorAll(".pname").forEach(el => {
+      if (el.dataset.player === highlightedPlayer) el.classList.add(cls);
+    });
   }
+  updateSelfHint();
 }
 
 function _selectTeam(teamName) {

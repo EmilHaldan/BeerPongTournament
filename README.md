@@ -145,6 +145,7 @@ All admin-protected endpoints require an `X-Admin-Token` header matching the `AD
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/leaderboard` | Leaderboard sorted by wins desc, then total score desc |
+| GET | `/leaderboard/players` | Per-player leaderboard (shuffled mode): ranked by average points per game (APPG, `null` until `appg_min_games` games), then total points; includes inactive players |
 
 ### Teams
 

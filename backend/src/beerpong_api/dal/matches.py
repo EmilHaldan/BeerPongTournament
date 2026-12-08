@@ -83,9 +83,7 @@ def insert_match(payload: MatchCreate) -> MatchResult:
     # hasn't been seeded yet (e.g. freshly imported roster) — skip the check.
     if state.stored_matchups:
         current_pair = frozenset({team1, team2})
-        valid_pairs = {
-            frozenset({mu.team1_name, mu.team2_name}) for mu in state.stored_matchups
-        }
+        valid_pairs = {frozenset({mu.team1_name, mu.team2_name}) for mu in state.stored_matchups}
         if current_pair not in valid_pairs:
             raise ValueError(
                 f"'{team1}' vs '{team2}' is not a scheduled matchup for heat "
@@ -105,6 +103,9 @@ def insert_match(payload: MatchCreate) -> MatchResult:
         team2_score=payload.team2_score,
         heat=payload.heat,
         phase=phase,
+        table=payload.table,
+        team1_player_ids=list(payload.team1_player_ids),
+        team2_player_ids=list(payload.team2_player_ids),
     )
 
     container = get_container()

@@ -11,13 +11,22 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
 from beerpong_api.dal.leaderboard import compute_leaderboard
-from beerpong_api.dal.matches import list_matches
+from beerpong_api.dal.matches import list_matches, reset_matches
 from beerpong_api.dal.teams import get_active_team_names
 from beerpong_api.db.client import get_state_container
-from beerpong_api.db.models import HeatInfo, HeatMatchup, HeatState, LeaderboardEntry
-
-# Heat timer duration in seconds (10 minutes)
-HEAT_TIMER_SECONDS = 600
+from beerpong_api.db.models import (
+    DEFAULT_APPG_MIN_GAMES,
+    DEFAULT_MAX_CUPS,
+    DEFAULT_TABLES_BY_MODE,
+    DEFAULT_TIMER_SECONDS,
+    DEFAULT_VOTE_THRESHOLD_PCT,
+    TOURNAMENT_MODES,
+    HeatInfo,
+    HeatMatchup,
+    HeatState,
+    LeaderboardEntry,
+    TournamentMode,
+)
 
 
 def _get_heat_state() -> HeatState:
@@ -43,6 +52,11 @@ def _save_heat_state(state: HeatState) -> None:
 def get_current_heat() -> int:
     """Return the current heat number."""
     return _get_heat_state().current_heat
+
+
+def get_mode() -> TournamentMode:
+    """Return the current tournament mode (``shuffled`` for a fresh state)."""
+    return _get_heat_state().mode
 
 
 _BYE = "__BYE__"
@@ -398,6 +412,9 @@ def get_heat_info() -> HeatInfo:
                     team2_score=s2,
                     recorded=True,
                     winner=winner,
+                    table=mu.table,
+                    team1_player_ids=list(mu.team1_player_ids),
+                    team2_player_ids=list(mu.team2_player_ids),
                 )
             )
             teams_recorded.extend([mu.team1_name, mu.team2_name])
@@ -418,6 +435,9 @@ def get_heat_info() -> HeatInfo:
                     team2_score=None,
                     recorded=False,
                     winner=None,
+                    table=mu.table,
+                    team1_player_ids=list(mu.team1_player_ids),
+                    team2_player_ids=list(mu.team2_player_ids),
                 )
             )
             teams_not_recorded.extend([mu.team1_name, mu.team2_name])
@@ -469,6 +489,9 @@ def get_heat_info() -> HeatInfo:
         timer_started_at=state.heat_timer_started_at,
         tables=state.tables,
         max_cups=state.max_cups,
+        mode=state.mode,
+        appg_min_games=state.appg_min_games,
+        vote_threshold_pct=state.vote_threshold_pct,
         phase=state.phase,
         knockout_seeds=list(state.knockout_seeds),
         frozen=state.frozen,
@@ -502,11 +525,7 @@ def _compute_phase_gates(
     teams_at_min = sum(1 for c in counts if c == min_count)
     all_equal = min(counts) == max(counts)
 
-    wrap_up_allowed = (
-        not all_equal
-        and teams_at_min % 2 == 0
-        and teams_at_min <= 2 * tables
-    )
+    wrap_up_allowed = not all_equal and teams_at_min % 2 == 0 and teams_at_min <= 2 * tables
     knockout_allowed = all_equal and len(active_teams) >= 4
     return (wrap_up_allowed, knockout_allowed)
 
@@ -615,9 +634,7 @@ def start_knockout() -> HeatInfo:
     match_counts = {e.team_name: e.total_matches for e in leaderboard}
     counts = [match_counts.get(name, 0) for name in eligible]
     if min(counts) != max(counts):
-        raise ValueError(
-            "Knockout requires every team to have played the same number of matches"
-        )
+        raise ValueError("Knockout requires every team to have played the same number of matches")
     lb_by_name: dict[str, LeaderboardEntry] = {e.team_name: e for e in leaderboard}
 
     # Everybody eligible — leaderboard entries are only present for teams
@@ -757,3 +774,55 @@ def set_tables(count: int) -> HeatInfo:
     state.tables = count
     _save_heat_state(state)
     return get_heat_info()
+
+
+def set_appg_min_games(count: int) -> HeatInfo:
+    """Update the minimum games a player needs before an APPG is shown."""
+    state = _get_heat_state()
+    state.appg_min_games = count
+    _save_heat_state(state)
+    return get_heat_info()
+
+
+def set_vote_threshold_pct(pct: int) -> HeatInfo:
+    """Update the percentage of heat players that must vote to start the timer."""
+    state = _get_heat_state()
+    state.vote_threshold_pct = pct
+    _save_heat_state(state)
+    return get_heat_info()
+
+
+def _fresh_state_for_mode(mode: TournamentMode, template: HeatState) -> HeatState:
+    """Build a pristine HeatState for ``mode`` with every setting at its default.
+
+    Only the document identity (``id`` / ``tournament_id``) is carried over
+    from ``template``; nothing else survives a mode switch.
+    """
+    return HeatState(
+        id=template.id,
+        tournamentId=template.tournament_id,
+        mode=mode,
+        tables=DEFAULT_TABLES_BY_MODE[mode],
+        timer_duration=DEFAULT_TIMER_SECONDS,
+        max_cups=DEFAULT_MAX_CUPS,
+        appg_min_games=DEFAULT_APPG_MIN_GAMES,
+        vote_threshold_pct=DEFAULT_VOTE_THRESHOLD_PCT,
+    )
+
+
+def switch_mode(mode: str) -> tuple[HeatInfo, int]:
+    """Switch the tournament to ``mode`` and return ``(heat_info, matches_deleted)``.
+
+    Wipes every match and all heat state, then resets ALL settings to the
+    target mode's defaults (no per-mode memory). Players and fixed teams are
+    untouched. Raises ``ValueError`` for an unknown mode, before anything is
+    modified.
+    """
+    if mode not in TOURNAMENT_MODES:
+        allowed = ", ".join(TOURNAMENT_MODES)
+        raise ValueError(f"Unknown mode '{mode}'. Expected one of: {allowed}")
+    target: TournamentMode = "fixed" if mode == "fixed" else "shuffled"
+
+    deleted = reset_matches()
+    _save_heat_state(_fresh_state_for_mode(target, _get_heat_state()))
+    return get_heat_info(), deleted

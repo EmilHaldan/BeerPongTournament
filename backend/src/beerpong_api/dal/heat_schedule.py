@@ -29,6 +29,7 @@ from beerpong_api.dal import shuffle
 from beerpong_api.dal.matches import list_matches
 from beerpong_api.dal.players import list_players
 from beerpong_api.dal.teams import get_active_team_names
+from beerpong_api.dal.votes import clear_votes
 from beerpong_api.db.models import HeatInfo, HeatMatchup, HeatState, MatchResult, Player
 
 
@@ -100,30 +101,30 @@ def _same_slot(left: HeatState, right: HeatState) -> bool:
 def _persist_lineup(state: HeatState, schedule: shuffle.Schedule) -> HeatState:
     """Store a freshly drawn lineup without clobbering anything else.
 
-    Re-reads the latest state and writes only ``stored_matchups`` / ``sitting_out``.
-    If the heat moved on, or another request already persisted a lineup, the
-    persisted state wins and is returned unchanged.
+    A guarded conditional write of ``stored_matchups`` / ``sitting_out`` / ``forecast_key``
+    only: a concurrent cooldown, timer start or advance can neither be reverted by it nor
+    lose this write silently. If the heat moved on, or another request already persisted a
+    lineup, the persisted state wins and is returned unchanged.
     """
-    from beerpong_api.dal.heat import (
-        _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-        _save_heat_state,  # pyright: ignore[reportPrivateUsage]
-    )
+    from beerpong_api.dal.heat import _update_state_if  # pyright: ignore[reportPrivateUsage]
 
-    latest = _get_heat_state()
-    if not _same_slot(latest, state) or latest.stored_matchups:
-        return latest
-    if not schedule.matchups and schedule.sitting_out == latest.sitting_out:
-        return latest
+    def _guard(latest: HeatState) -> bool:
+        if not _same_slot(latest, state) or latest.stored_matchups:
+            return False
+        return bool(schedule.matchups) or schedule.sitting_out != latest.sitting_out
+
     # A forecast stored before this draw assumed no lineup: drop it so it is recomputed.
-    updated = latest.model_copy(
-        update={
-            "stored_matchups": schedule.matchups,
-            "sitting_out": schedule.sitting_out,
-            "forecast_key": None,
-        }
+    latest, _ = _update_state_if(
+        _guard,
+        lambda current: current.model_copy(
+            update={
+                "stored_matchups": schedule.matchups,
+                "sitting_out": schedule.sitting_out,
+                "forecast_key": None,
+            }
+        ),
     )
-    _save_heat_state(updated)
-    return updated
+    return latest
 
 
 def _persist_forecast(
@@ -135,29 +136,30 @@ def _persist_forecast(
     """Store a forecast computed from ``state`` onto the latest state (owned fields only).
 
     Skipped when the heat or its lineup changed since ``state`` was read: that
-    forecast would describe a schedule that no longer exists.
+    forecast would describe a schedule that no longer exists. Written with the etag
+    condition, so it cannot revert a cooldown, timer start or advance that landed
+    between its read and its write.
     """
-    from beerpong_api.dal.heat import (
-        _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-        _save_heat_state,  # pyright: ignore[reportPrivateUsage]
-    )
+    from beerpong_api.dal.heat import _update_state_if  # pyright: ignore[reportPrivateUsage]
 
-    latest = _get_heat_state()
-    if (
-        not _same_slot(latest, state)
-        or latest.stored_matchups != state.stored_matchups
-        or latest.forecast_key == key
-    ):
-        return latest
-    updated = latest.model_copy(
-        update={
-            "next_matchups": next_matchups,
-            "next_sitting_out": next_sitting,
-            "forecast_key": key,
-        }
+    def _guard(latest: HeatState) -> bool:
+        return (
+            _same_slot(latest, state)
+            and latest.stored_matchups == state.stored_matchups
+            and latest.forecast_key != key
+        )
+
+    latest, _ = _update_state_if(
+        _guard,
+        lambda current: current.model_copy(
+            update={
+                "next_matchups": next_matchups,
+                "next_sitting_out": next_sitting,
+                "forecast_key": key,
+            }
+        ),
     )
-    _save_heat_state(updated)
-    return updated
+    return latest
 
 
 def ensure_forecast(
@@ -341,18 +343,16 @@ def build_shuffled_view(state: HeatState) -> ShuffledView:
     )
 
 
-def advance_shuffled(state: HeatState) -> HeatState:
-    """Move a shuffled tournament to the next heat and persist it.
+def advance_shuffled_state(
+    state: HeatState, players: list[Player], matches: list[MatchResult]
+) -> HeatState:
+    """The state one heat later (pure: nothing is persisted).
 
     The stored forecast is promoted unchanged when none of its inputs moved
     (same active players, tables, lineup and history) and every table of the
     finished heat has a score. Otherwise the next lineup is drawn fresh from
-    the recorded history.
+    the recorded history. The cooldown is cleared and the timer reset.
     """
-    from beerpong_api.dal.heat import _save_heat_state  # pyright: ignore[reportPrivateUsage]
-
-    players = list_players()
-    matches = list_matches()
     heat = state.current_heat
 
     scheduled_tables = {mu.table for mu in state.stored_matchups}
@@ -372,17 +372,26 @@ def advance_shuffled(state: HeatState) -> HeatState:
         schedule = shuffle.generate_lineup(upcoming, players, matches)
         next_matchups, next_sitting = schedule.matchups, schedule.sitting_out
 
-    advanced = state.model_copy(
+    return state.model_copy(
         update={
             "current_heat": heat + 1,
             "stored_matchups": next_matchups,
             "sitting_out": next_sitting,
             "heat_timer_started_at": None,
+            "cooldown_ends_at": None,
+            "cooldown_suppressed_heat": None,
             "next_matchups": [],
             "next_sitting_out": [],
             "forecast_key": None,
         }
     )
+
+
+def advance_shuffled(state: HeatState) -> HeatState:
+    """Move a shuffled tournament to the next heat and persist it (admin path)."""
+    from beerpong_api.dal.heat import _save_heat_state  # pyright: ignore[reportPrivateUsage]
+
+    advanced = advance_shuffled_state(state, list_players(), list_matches())
     _save_heat_state(advanced)
     return advanced
 
@@ -395,7 +404,7 @@ def reshuffle_current_heat() -> HeatInfo:
     """
     from beerpong_api.dal.heat import (
         _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-        _save_heat_state,  # pyright: ignore[reportPrivateUsage]
+        _update_state_if,  # pyright: ignore[reportPrivateUsage]
         get_heat_info,
     )
 
@@ -405,17 +414,32 @@ def reshuffle_current_heat() -> HeatInfo:
     if state.phase != "regular":
         raise ValueError("Reshuffle is not available once the knockout has started")
 
+    blocked = ReshuffleBlockedError(
+        "A score has already been recorded for this heat, so it can no longer be reshuffled"
+    )
     matches = list_matches()
     if any(m.heat == state.current_heat for m in matches):
-        raise ReshuffleBlockedError(
-            "A score has already been recorded for this heat, so it can no longer be reshuffled"
-        )
+        raise blocked
 
     schedule = shuffle.generate_lineup(state, list_players(), matches, avoid=state.stored_matchups)
-    _save_heat_state(
-        state.model_copy(
-            update={"stored_matchups": schedule.matchups, "sitting_out": schedule.sitting_out}
+
+    def _guard(latest: HeatState) -> bool:
+        # Re-checked at the write: a score that landed since the check above blocks it too.
+        return _same_slot(latest, state) and not any(
+            m.heat == latest.current_heat for m in list_matches()
         )
+
+    _, applied = _update_state_if(
+        _guard,
+        lambda latest: latest.model_copy(
+            update={"stored_matchups": schedule.matchups, "sitting_out": schedule.sitting_out}
+        ),
+        raise_on_conflict=True,
     )
+    if not applied:
+        if any(m.heat == state.current_heat for m in list_matches()):
+            raise blocked
+        raise ValueError("The heat changed while it was being reshuffled; try again")
+    clear_votes()  # the seated players changed, so did who may vote
     refresh_schedule()
     return get_heat_info()

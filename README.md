@@ -29,7 +29,7 @@ A simple web app for tracking beer pong matches at a one-day tournament. Hosted 
 - `matches` - persisted match results
 - `teams` - registered teams (`name`, `member_ids: list[str]` referencing `Player.id`)
 - `players` - registered players (`name`, `team_id: str | None` back-reference to the team)
-- `state` - runtime tournament state (current heat, stored matchups, timer, tables count)
+- `state` - runtime tournament state (current heat, stored matchups, timer, tables count, cooldown) and one small document per vote-to-start vote
 
 The Team/Player relationship is dual-written: every DAL mutation that changes a team's roster updates both `Team.member_ids` AND `Player.team_id` in one logical operation. A player belongs to at most one team; a team may have 0-3 members. 0-member teams are legal but hidden from all public views (admin-only).
 
@@ -177,10 +177,11 @@ All admin-protected endpoints require an `X-Admin-Token` header matching the `AD
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/heat` | Current heat info (number, matchups, timer, tables) |
+| GET | `/heat` | Current heat info (number, matchups, timer, tables). Shuffled mode also returns `cooldown_ends_at`, `votes` and `votes_required`, and a poll after the finished heat's cooldown has passed advances the heat (once, however many clients poll, and only while the heat is still fully scored: deleting or resetting a score cancels the cooldown). A poll also starts a cooldown that a finished heat is missing (except on a heat an admin chose with `POST /heat/set`) and drops one whose scores are gone |
+| POST | `/heat/vote` | Vote to start the current heat (public, shuffled mode only). Body: `{player_id: str, vote: bool}`; `vote: false` withdraws. 400 if not shuffled mode, the player is not in the current heat, or the heat is cooling down; 404 for an unknown player. Reaching `votes_required` starts the heat timer; later votes are ignored. 503 (retry) if the timer write kept losing a concurrent write; the vote itself is kept |
 | POST | `/heat/start-next` | Advance to the next heat (admin) |
 | POST | `/heat/set` | Set the heat to a specific value (admin) |
-| POST | `/heat/start-timer` | Start the heat countdown timer (admin) |
+| POST | `/heat/start-timer` | Start the heat countdown timer (admin). 503 (retry) if the write kept losing a concurrent write |
 | POST | `/heat/timer-duration` | Update match duration in seconds (admin) |
 | POST | `/heat/tables` | Update the number of tables (admin) |
 
@@ -197,7 +198,7 @@ All admin-protected endpoints require an `X-Admin-Token` header matching the `AD
 2. Admin uploads the roster CSV (`team_name,member1,member2[,member3]` per row) via **Team Roster Upload**. Click "Upload and preview" for a dry-run; review the preview; click "Confirm replacement" to wipe the DB and materialise the new roster.
 3. Late walk-ins: create a new empty team via **Create Team**, add the player(s) via **Add Player**, then use the **Assign Team** modal on Manage Players to link them.
 4. Matches get registered via the Register Score tab. Heat is server-locked to the current heat.
-5. Heat advances manually via **Setup Next Heat** (optionally with the "Last heat" checkbox to prioritise under-played teams).
+5. Heat advances manually via **Setup Next Heat** (optionally with the "Last heat" checkbox to prioritise under-played teams). In Shuffled mode the heat also advances by itself 60 seconds after the last table is scored (the next poll of `GET /heat` does it), and the players in a heat can vote to start its timer; the admin overrides still work.
 
 Full OpenAPI docs available at `{backend_url}/docs` after deployment.
 

@@ -109,6 +109,10 @@ def _insert_shuffled_match(payload: MatchCreate, state: HeatState) -> MatchResul
         team2_player_ids=list(scheduled.team2_player_ids),
     )
     get_container().upsert_item(match.model_dump(by_alias=True))
+    # Scoring the last scheduled table starts the cooldown to the next heat.
+    from beerpong_api.dal.heat_flow import on_score_recorded
+
+    on_score_recorded()
     return match
 
 

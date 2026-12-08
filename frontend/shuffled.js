@@ -26,6 +26,15 @@ const shuffledState = {
 
 // ── Small shared helpers ─────────────────────────────────────────────
 
+// Escapes quotes as well as <, > and &, so the result is safe both as element
+// text and inside a double- or single-quoted attribute value.
+const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+
+function escapeHtml(text) {
+  if (text === null || text === undefined) return "";
+  return String(text).replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
+}
+
 const renderedHtml = new WeakMap();
 
 // Assign innerHTML only when it changed, so a 1s poll neither restarts CSS
@@ -669,4 +678,17 @@ function updateSelfHint() {
     : isShuffledMode()
       ? "Tick your name to highlight it across the app and to vote to start your heat."
       : "Tick your name to highlight it across the app.";
+}
+
+// Node tests load the pure helpers through here; browsers have no `module`.
+if (typeof module !== "undefined") {
+  module.exports = {
+    escapeHtml,
+    splitTeamName,
+    nameForPlayerId,
+    resolveTeamPlayers,
+    teamPlayerNames,
+    matchupHasPlayer,
+    shuffledState,
+  };
 }

@@ -4,21 +4,21 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Speed Pong Tournament</title>
+  <title>Beer Pong Tournament</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Anton&family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 
-<body>
+<body data-mode="unknown">
   <header>
-    <h1 class="site-title">Speed Pong <span class="title-accent">Tournament</span></h1>
+    <h1 class="site-title">Beer Pong <span class="title-accent">Tournament</span></h1>
     <nav>
       <button class="tab active" data-tab="nextheat">Next Heat</button>
       <button class="tab" data-tab="scoreboard">Scoreboard</button>
       <button class="tab" data-tab="register">Register Score</button>
-      <button class="tab" data-tab="teams">Teams</button>
+      <button class="tab" data-tab="teams" data-label-fixed="Teams" data-label-shuffled="Players">Teams</button>
       <button class="tab" data-tab="matches">Matches</button>
       <button class="tab" data-tab="rules">Rules</button>
       <button class="tab" data-tab="admin">Admin</button>
@@ -156,7 +156,7 @@
 
     <!-- Teams tab -->
     <section id="tab-teams" class="tab-content">
-      <div class="teams-view-toggle" role="tablist">
+      <div class="teams-view-toggle fixed-only" role="tablist">
         <button type="button" class="teams-view-btn active" data-view="players" role="tab">Players</button>
         <button type="button" class="teams-view-btn" data-view="teams" role="tab">Teams</button>
       </div>
@@ -186,7 +186,7 @@
             <tr>
               <th>#</th>
               <th>Name</th>
-              <th>Team</th>
+              <th class="fixed-only">Team</th>
               <th></th>
             </tr>
           </thead>
@@ -215,6 +215,20 @@
       <div id="admin-panel" class="admin-panel hidden">
         <h2>Admin Panel</h2>
 
+        <!-- Tournament Mode -->
+        <div class="admin-section">
+          <h3>Tournament Mode</h3>
+          <div class="mode-switch-row">
+            <span id="mode-label-fixed" class="mode-switch-label">Fixed Teams</span>
+            <button type="button" id="mode-switch" class="mode-switch" role="switch" aria-checked="false"
+              aria-label="Shuffled Teams mode" aria-describedby="mode-switch-hint" disabled>
+              <span class="mode-switch-thumb" aria-hidden="true"></span>
+            </button>
+            <span id="mode-label-shuffled" class="mode-switch-label">Shuffled Teams</span>
+          </div>
+          <p id="mode-switch-hint" class="form-hint mode-switch-hint">Loading current mode&hellip;</p>
+        </div>
+
         <!-- Heat Management -->
         <div class="admin-section">
           <h3>Heat Management</h3>
@@ -227,17 +241,32 @@
             <button id="start-next-heat-btn" class="btn primary">Setup Next Heat</button>
             <button id="start-heat-timer-btn" class="btn primary">Start Heat Timer</button>
           </div>
-          <label class="admin-checkbox">
+          <label class="admin-checkbox fixed-only">
             <input type="checkbox" id="last-heat-checkbox" />
             <span>Wrap up game (only teams with fewest games play the next heat)</span>
           </label>
           <div class="admin-knockout-wrap">
             <button id="start-knockout-btn" class="btn primary">Start Knockout</button>
           </div>
+
+          <!-- Shuffled mode only: reshuffle + per-player active toggles -->
+          <div class="admin-reshuffle shuffled-only">
+            <button id="reshuffle-btn" class="btn secondary" aria-describedby="reshuffle-hint">Reshuffle teams</button>
+            <p id="reshuffle-hint" class="form-hint"></p>
+            <div id="reshuffle-feedback" class="inline-feedback hidden" role="alert"></div>
+          </div>
+          <div class="admin-active-players shuffled-only">
+            <h4 id="active-players-heading">Players in rotation</h4>
+            <p class="form-hint">Inactive players are skipped when teams are shuffled.</p>
+            <div id="active-players-feedback" class="inline-feedback hidden" role="alert"></div>
+            <ul id="active-players-list" class="active-players-list" aria-labelledby="active-players-heading">
+              <li class="empty-msg">No players yet</li>
+            </ul>
+          </div>
         </div>
 
         <!-- Create Team -->
-        <div class="admin-section">
+        <div class="admin-section fixed-only">
           <h3>Create Team</h3>
           <form id="add-team-form">
             <div class="form-group">
@@ -264,7 +293,7 @@
         </div>
 
         <!-- Manage Teams -->
-        <div class="admin-section">
+        <div class="admin-section fixed-only">
           <div class="admin-section-header">
             <h3>Manage Teams</h3>
             <button id="wipe-teams-btn" class="btn danger">Wipe all teams</button>
@@ -299,7 +328,7 @@
               <tr>
                 <th>#</th>
                 <th>Name</th>
-                <th>Team</th>
+                <th class="fixed-only">Team</th>
                 <th></th>
               </tr>
             </thead>
@@ -312,20 +341,37 @@
         </div>
 
         <!-- Game Settings -->
-        <div class="admin-section">
+        <div class="admin-section game-settings">
           <h3>Game Settings</h3>
           <div id="game-settings-feedback" class="inline-feedback hidden"></div>
           <div class="form-group">
             <label for="timer-duration">Match Duration (minutes)</label>
-            <input type="number" id="timer-duration" min="1" value="8" />
+            <input type="number" id="timer-duration" min="1" inputmode="numeric" aria-describedby="timer-duration-error" />
+            <p id="timer-duration-error" class="field-error hidden" role="alert"></p>
           </div>
           <div class="form-group">
             <label for="tables-count">Tables</label>
-            <input type="number" id="tables-count" min="1" value="8" />
+            <input type="number" id="tables-count" min="1" inputmode="numeric" aria-describedby="tables-count-error" />
+            <p id="tables-count-error" class="field-error hidden" role="alert"></p>
           </div>
           <div class="form-group">
             <label for="max-cups-count">Max cups per team</label>
-            <input type="number" id="max-cups-count" min="1" value="6" />
+            <input type="number" id="max-cups-count" min="1" inputmode="numeric" aria-describedby="max-cups-count-error" />
+            <p id="max-cups-count-error" class="field-error hidden" role="alert"></p>
+          </div>
+          <div class="form-group shuffled-only">
+            <label for="appg-min-games">APPG threshold (games)</label>
+            <input type="number" id="appg-min-games" min="1" inputmode="numeric"
+              aria-describedby="appg-min-games-hint appg-min-games-error" />
+            <p id="appg-min-games-hint" class="field-hint">Games a player needs before their average points per game is ranked.</p>
+            <p id="appg-min-games-error" class="field-error hidden" role="alert"></p>
+          </div>
+          <div class="form-group shuffled-only">
+            <label for="vote-threshold-pct">Vote threshold (%)</label>
+            <input type="number" id="vote-threshold-pct" min="1" max="100" inputmode="numeric"
+              aria-describedby="vote-threshold-pct-hint vote-threshold-pct-error" />
+            <p id="vote-threshold-pct-hint" class="field-hint">Share of the heat's players who must vote to start the timer.</p>
+            <p id="vote-threshold-pct-error" class="field-error hidden" role="alert"></p>
           </div>
           <label class="admin-checkbox">
             <input type="checkbox" id="freeze-tournament-checkbox" />
@@ -345,6 +391,37 @@
             <div class="modal-actions">
               <button id="reset-tournament-cancel" class="btn secondary">Cancel</button>
               <button id="reset-tournament-confirm" class="btn danger" disabled>Confirm (3)</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode switch confirmation modal: warning + countdown, then PIN re-entry -->
+        <div id="mode-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mode-modal-title">
+          <div class="modal-content">
+            <h3 id="mode-modal-title">Switch mode?</h3>
+            <div id="mode-step-warning">
+              <ul class="mode-warning-list">
+                <li>All matches and heat progress will be wiped.</li>
+                <li>All settings reset to <strong id="mode-modal-target">the new mode</strong> defaults.</li>
+                <li>Players and fixed teams are kept.</li>
+              </ul>
+              <div id="mode-countdown" class="mode-countdown">
+                <span id="mode-countdown-text">Accept appears in 5s</span>
+                <span class="mode-countdown-track" aria-hidden="true"><span id="mode-countdown-fill" class="mode-countdown-fill"></span></span>
+              </div>
+            </div>
+            <div id="mode-step-pin" class="hidden">
+              <div class="form-group">
+                <label for="mode-pin">Enter the admin PIN again to confirm</label>
+                <input type="password" id="mode-pin" autocomplete="off" />
+              </div>
+            </div>
+            <p id="mode-modal-status" class="sr-only" role="status"></p>
+            <div id="mode-modal-feedback" class="inline-feedback hidden" role="alert"></div>
+            <div class="modal-actions">
+              <button type="button" id="mode-cancel" class="btn secondary">Cancel</button>
+              <button type="button" id="mode-accept" class="btn danger hidden">Accept</button>
+              <button type="button" id="mode-confirm" class="btn danger hidden">Switch mode</button>
             </div>
           </div>
         </div>
@@ -392,14 +469,6 @@
         <li>Points are rewarded for each cup hit</li>
         <li>A game is finalised when all cups are hit, or the timer is up</li>
         <li>A player from each team registers the cups hit on a single device</li>
-      </ul>
-
-      <h3>Time Table</h3>
-      <ul>
-        <li><strong>16:30</strong> &mdash; Tournament starts!</li>
-        <li><strong>17:20 – 17:40</strong> &mdash; Break</li>
-        <li><strong>18:30</strong> &mdash; Final Heat!</li>
-        <li><strong>18:50</strong> &mdash; Semi-finals, then Finals!</li>
       </ul>
 
       <h3>Gameplay</h3>
@@ -460,7 +529,7 @@
     </section>
 
     <!-- Assign Team modal -->
-    <div id="assign-team-modal" class="modal hidden">
+    <div id="assign-team-modal" class="modal hidden fixed-only">
       <div class="modal-content">
         <h3>Assign <span id="assign-modal-player-name">Player</span> to a team</h3>
         <div class="form-group">
@@ -518,7 +587,7 @@
     </button>
     <button class="tab" data-tab="teams">
       <svg viewBox="0 0 24 24"><circle cx="9" cy="7" r="4"/><path d="M3 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/><path d="M21 21v-2a4 4 0 0 0-3-3.87"/></svg>
-      <span>Teams</span>
+      <span data-label-fixed="Teams" data-label-shuffled="Players">Teams</span>
     </button>
     <button class="tab" data-tab="matches">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
@@ -535,6 +604,7 @@
   </nav>
 
   <script src="config.js"></script>
+  <script src="mode.js"></script>
   <script src="app.js"></script>
 </body>
 

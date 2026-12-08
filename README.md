@@ -38,13 +38,15 @@ The Team/Player relationship is dual-written: every DAL mutation that changes a 
 - **Next Heat** - shows the current heat number, countdown timer, and the generated matchups for this round (with live scores as they come in)
 - **Scoreboard** - live leaderboard sorted by wins desc, then total score desc. Team-highlight on the row you just scored for. Ties count as neither a win nor a loss.
 - **Register Score** - form to submit match results. Heat is server-locked to the current heat (the client's heat field is ignored on the backend).
-- **Teams** - public list of registered teams with their members, plus a "Registered Players" sub-section showing every player alphabetically (by `localeCompare`, Danish-accent friendly). Each row has a local highlight checkbox: clicking a team highlights the team name only; clicking a player highlights both the player AND their team at equal intensity. Mutual-exclusion across team + player checkboxes. Highlight survives page reload via `localStorage` with self-healing (cleared if the cached name is no longer in the roster).
+- **Teams** (labelled **Players** in Shuffled Teams mode, where the teams view and Team column are hidden) - public list of registered teams with their members, plus a "Registered Players" sub-section showing every player alphabetically (by `localeCompare`, Danish-accent friendly). Each row has a local highlight checkbox: clicking a team highlights the team name only; clicking a player highlights both the player AND their team at equal intensity. Mutual-exclusion across team + player checkboxes. Highlight survives page reload via `localStorage` with self-healing (cleared if the cached name is no longer in the roster).
 - **Matches** - full match history
 - **Rules** - placeholder beer-pong rules (setup, gameplay, re-racks, island, winning, fouls, tournament format)
 - **Admin** - PIN-gated panel for:
+  - **Tournament Mode** - a Fixed Teams / Shuffled Teams switch. Pressing it opens a confirmation modal (matches and heat progress are wiped, settings reset to the target mode's defaults); Accept appears after a 5-second countdown and the admin PIN must be entered again before the switch is sent. Other devices pick the new mode up through polling. Shuffled mode hides Create Team, Manage Teams, Assign Team and the wrap-up checkbox.
+  - Shuffled mode only: **Reshuffle teams** (disabled once any score is registered for the heat) and per-player active/inactive toggles in Heat Management
   - **Team Roster Upload** - upload a CSV on tournament day to replace the roster. Two-step dry-run preview -> Confirm flow. On confirm, wipes teams + players + matches + heat state, then recreates from the CSV. 256 KiB cap. All-or-nothing validation (malformed file -> 400 with per-row errors, upload aborted).
   - Heat management: set/advance heat, start heat timer, "Last heat" prioritisation checkbox
-  - Game Settings: configurable match duration (integer minutes) and tables count (integer)
+  - Game Settings: match duration (integer minutes), tables, max cups, and in Shuffled mode the APPG threshold and vote threshold (%). Values are read from the server (no client-side defaults); inline validation per field
   - Create Team: empty team (name only) — useful for late-arriving teams
   - Add Player: single player (name only) — useful for late walk-ins
   - Manage Teams: list + delete (detaches players, players survive as Unassigned)

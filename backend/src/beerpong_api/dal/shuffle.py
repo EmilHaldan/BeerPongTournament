@@ -7,7 +7,7 @@ per table. The module is split in two layers:
   no I/O, takes an injectable ``random.Random`` so tests are deterministic.
 * Thin state-aware helpers (``generate_lineup``, ``generate_forecast``,
   ``inputs_key``) that read players / matches and return new values. They never
-  persist anything; ``dal/heat.py`` and ``dal/heat_forecast.py`` own the state.
+  persist anything; ``dal/heat.py`` and ``dal/heat_schedule.py`` own the state.
 
 Fairness rules, in priority order:
 

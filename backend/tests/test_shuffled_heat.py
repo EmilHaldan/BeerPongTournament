@@ -724,6 +724,7 @@ class _StateWrites:
 
         def _counting(body: dict[str, object], **kwargs: object) -> dict[str, object]:
             self.count += 1
+            # FakeContainer.upsert_item is untyped here (the real container proxy returns Any).
             return original(body, **kwargs)  # pyright: ignore[reportUnknownVariableType]
 
         monkeypatch.setattr(container, "upsert_item", _counting)
@@ -808,6 +809,34 @@ def test_get_heat_fallback_keeps_a_concurrently_written_timer(
     assert data["timer_started_at"] == injected
     assert state.heat_timer_started_at == injected
     assert state.stored_matchups  # the fallback still stored its lineup
+
+
+def test_forecast_is_computed_for_a_lineup_drawn_after_an_early_empty_poll() -> None:
+    _set_tables(2)
+    _heat()  # no players: an empty lineup and an empty forecast are stored
+    _add_players(3)
+    _heat()
+    _add_players(5, prefix="Q")
+
+    data = _heat()  # the lineup is drawn on this read
+
+    assert len(data["matchups"]) == 2
+    assert data["next_matchups"]
+    state = _get_heat_state()
+    assert state.forecast_key == shuffle.inputs_key(state, list_players(), list_matches())
+
+
+def test_post_match_shuffled_names_the_scheduled_lineup_when_a_team2_player_is_on_team1() -> None:
+    _add_players(4)
+    matchup = _heat()["matchups"][0]
+
+    resp = _score(
+        matchup,
+        team1_player_ids=[matchup["team1_player_ids"][0], matchup["team2_player_ids"][0]],
+    )
+
+    assert resp.status_code == 400
+    assert "do not match the scheduled lineup" in resp.json()["detail"]
 
 
 def test_get_heat_forecast_fallback_keeps_a_concurrently_written_timer(

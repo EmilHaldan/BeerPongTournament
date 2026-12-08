@@ -13,7 +13,8 @@ Lineups and forecasts are produced at WRITE events (advance, set heat, reshuffle
 active toggle, tables / mode / reset, match and roster changes) through
 ``refresh_schedule``. ``GET /heat`` only falls back to generating when nothing is
 persisted yet, and every schedule write re-reads the latest state and touches
-only the fields it owns, so a poll can never overwrite a concurrent admin write.
+only the fields it owns, so a poll cannot clobber a concurrent admin write apart from the
+tiny window between that re-read and the upsert (closing it needs an etag-conditional replace).
 
 Functions here import ``dal.heat`` lazily (as ``dal.matches`` does) because
 ``dal.heat`` imports this module.
@@ -113,8 +114,13 @@ def _persist_lineup(state: HeatState, schedule: shuffle.Schedule) -> HeatState:
         return latest
     if not schedule.matchups and schedule.sitting_out == latest.sitting_out:
         return latest
+    # A forecast stored before this draw assumed no lineup: drop it so it is recomputed.
     updated = latest.model_copy(
-        update={"stored_matchups": schedule.matchups, "sitting_out": schedule.sitting_out}
+        update={
+            "stored_matchups": schedule.matchups,
+            "sitting_out": schedule.sitting_out,
+            "forecast_key": None,
+        }
     )
     _save_heat_state(updated)
     return updated

@@ -26,10 +26,20 @@ def _vote_id(heat: int, player_id: str) -> str:
     return f"vote:{heat}:{player_id}"
 
 
-def _all_vote_docs() -> list[dict[str, object]]:
-    container = get_state_container()
-    items = container.query_items(
-        query="SELECT * FROM c WHERE c.tournamentId = 'default' AND c.type = 'vote'",
+def _vote_docs(heat: int | None = None) -> list[dict[str, object]]:
+    """Vote documents, only those of ``heat`` when given (filtered by the query, not here)."""
+    if heat is None:
+        query = "SELECT * FROM c WHERE c.tournamentId = 'default' AND c.type = 'vote'"
+        parameters: list[dict[str, object]] | None = None
+    else:
+        query = (
+            "SELECT * FROM c WHERE c.tournamentId = 'default' AND c.type = 'vote' "
+            "AND c.heat = @heat"
+        )
+        parameters = [{"name": "@heat", "value": heat}]
+    items = get_state_container().query_items(
+        query=query,
+        parameters=parameters,
         enable_cross_partition_query=False,
     )
     return [
@@ -41,7 +51,7 @@ def _all_vote_docs() -> list[dict[str, object]]:
 
 def list_votes(heat: int) -> list[str]:
     """Player ids that currently vote to start ``heat``, earliest vote first."""
-    docs = [d for d in _all_vote_docs() if d.get("heat") == heat]
+    docs = _vote_docs(heat)
     docs.sort(key=lambda d: (str(d.get("voted_at", "")), str(d.get("player_id", ""))))
     return [str(d["player_id"]) for d in docs]
 
@@ -63,19 +73,24 @@ def put_vote(heat: int, player_id: str) -> None:
 def _delete_doc(doc_id: str) -> None:
     try:
         get_state_container().delete_item(item=doc_id, partition_key="default")
-    except (CosmosResourceNotFoundError, KeyError):
+    except CosmosResourceNotFoundError:
         # Already gone (a concurrent withdraw or clear): the end state is what we wanted.
         return
 
 
 def remove_vote(heat: int, player_id: str) -> None:
     """Withdraw a vote; a no-op when none exists."""
-    doc_id = _vote_id(heat, player_id)
-    if any(d.get("id") == doc_id for d in _all_vote_docs()):
-        _delete_doc(doc_id)
+    _delete_doc(_vote_id(heat, player_id))
 
 
-def clear_votes() -> None:
-    """Delete every vote of every heat (the heat changed, or the tournament was reset)."""
-    for doc in _all_vote_docs():
+def clear_votes(*, before_heat: int | None = None) -> None:
+    """Delete votes: every heat's, or only those for heats before ``before_heat``.
+
+    The all-heats form is for a changed lineup or a reset. After an advance pass the new
+    heat as ``before_heat`` so a vote already cast for it survives.
+    """
+    for doc in _vote_docs():
+        heat = doc.get("heat")
+        if before_heat is not None and not (isinstance(heat, int) and heat < before_heat):
+            continue
         _delete_doc(str(doc["id"]))

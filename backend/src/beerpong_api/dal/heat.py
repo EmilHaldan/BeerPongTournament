@@ -50,6 +50,10 @@ logger = logging.getLogger(__name__)
 _STATE_WRITE_ATTEMPTS = 3
 
 
+class HeatStateConflictError(Exception):
+    """A guarded heat-state write lost the etag race on every attempt (HTTP 503, retry)."""
+
+
 def _get_heat_state_versioned() -> tuple[HeatState, str | None]:
     """Load the heat state plus its ``_etag`` (None when the container reports none)."""
     container = get_state_container()
@@ -101,13 +105,17 @@ def _save_heat_state_if_unchanged(state: HeatState, etag: str | None) -> bool:
 def _update_state_if(
     guard: Callable[[HeatState], bool],
     update: Callable[[HeatState], HeatState],
+    *,
+    raise_on_conflict: bool = False,
 ) -> tuple[HeatState, bool]:
     """Guarded read-modify-write of the heat document: ``(latest_state, applied)``.
 
     Re-reads the latest state, applies ``update`` only while ``guard`` holds for it, and
     writes with an etag condition, so a concurrent writer can neither be clobbered nor
     make this write apply twice. A lost race is retried against the new state (the guard
-    is re-evaluated); after repeated losses nothing is written and ``applied`` is False.
+    is re-evaluated); after repeated losses nothing is written and ``applied`` is False,
+    or ``HeatStateConflictError`` is raised when the caller cannot tolerate a silent miss
+    (``raise_on_conflict``). A guard that fails is never an error.
     """
     for _ in range(_STATE_WRITE_ATTEMPTS):
         state, etag = _get_heat_state_versioned()
@@ -117,7 +125,18 @@ def _update_state_if(
         if _save_heat_state_if_unchanged(updated, etag):
             return updated, True
     logger.warning("Heat state write lost the race %d times; giving up", _STATE_WRITE_ATTEMPTS)
+    if raise_on_conflict:
+        raise HeatStateConflictError("Heat state is busy; retry the request")
     return _get_heat_state(), False
+
+
+def _set_state_fields(**fields: object) -> None:
+    """Write only ``fields`` of the latest heat state (admin settings; etag-guarded)."""
+    _update_state_if(
+        lambda _state: True,
+        lambda latest: latest.model_copy(update=fields),
+        raise_on_conflict=True,
+    )
 
 
 def _finish_write(*, draw_lineup: bool = False) -> HeatInfo:
@@ -843,17 +862,13 @@ def start_knockout() -> HeatInfo:
 
 def set_max_cups(count: int) -> HeatInfo:
     """Update the per-team max cups (upper bound on a single match score)."""
-    state = _get_heat_state()
-    state.max_cups = count
-    _save_heat_state(state)
+    _set_state_fields(max_cups=count)
     return get_heat_info()
 
 
 def set_frozen(frozen: bool) -> HeatInfo:
     """Freeze or unfreeze the tournament — admin-gated at the route level."""
-    state = _get_heat_state()
-    state.frozen = frozen
-    _save_heat_state(state)
+    _set_state_fields(frozen=frozen)
     return get_heat_info()
 
 
@@ -937,42 +952,31 @@ def start_heat_timer() -> HeatInfo:
     auto-advance or vote.
     """
     started_at = timer_start_iso()
-    _update_state_if(
-        lambda _state: True,
-        lambda latest: latest.model_copy(update={"heat_timer_started_at": started_at}),
-    )
+    _set_state_fields(heat_timer_started_at=started_at)
     return get_heat_info()
 
 
 def set_timer_duration(seconds: int) -> HeatInfo:
     """Update the heat timer duration and return heat info."""
-    state = _get_heat_state()
-    state.timer_duration = seconds
-    _save_heat_state(state)
+    _set_state_fields(timer_duration=seconds)
     return get_heat_info()
 
 
 def set_tables(count: int) -> HeatInfo:
     """Update the tables count (number of physical tables) and return heat info."""
-    state = _get_heat_state()
-    state.tables = count
-    _save_heat_state(state)
+    _set_state_fields(tables=count)
     return _finish_write()
 
 
 def set_appg_min_games(count: int) -> HeatInfo:
     """Update the minimum games a player needs before an APPG is shown."""
-    state = _get_heat_state()
-    state.appg_min_games = count
-    _save_heat_state(state)
+    _set_state_fields(appg_min_games=count)
     return get_heat_info()
 
 
 def set_vote_threshold_pct(pct: int) -> HeatInfo:
     """Update the percentage of heat players that must vote to start the timer."""
-    state = _get_heat_state()
-    state.vote_threshold_pct = pct
-    _save_heat_state(state)
+    _set_state_fields(vote_threshold_pct=pct)
     return get_heat_info()
 
 

@@ -6,8 +6,10 @@
 * Once it has passed, the next ``GET /heat`` advances the heat exactly once. This is
   the one write a read may trigger (the Container App scales to zero, so there is no
   background worker). It is a guarded conditional write: it applies only while the
-  heat the poller saw is still current and its cooldown is still due, and it is
-  written with an etag condition, so concurrent polls cannot double-advance.
+  heat the poller saw is still current, still fully scored and its cooldown is still
+  due, and it is written with an etag condition, so concurrent polls cannot
+  double-advance and a score deleted (or reset) during the cooldown cancels it.
+  The same poll also starts a cooldown that ``on_score_recorded`` failed to set.
 * Players in the current heat vote to start it (``POST /heat/vote``). The deciding
   vote starts the heat timer exactly like ``POST /heat/start-timer``.
 
@@ -132,15 +134,23 @@ def votes_view(state: HeatState) -> tuple[list[str], int]:
 
 def on_score_recorded() -> None:
     """After a shuffled score is stored: start the cooldown once the heat is fully scored."""
-    from beerpong_api.dal.heat import (
-        _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-        _update_state_if,  # pyright: ignore[reportPrivateUsage]
-    )
+    from beerpong_api.dal.heat import _get_heat_state  # pyright: ignore[reportPrivateUsage]
 
-    snapshot = _get_heat_state()
+    _start_cooldown_if_finished(_get_heat_state())
+
+
+def _start_cooldown_if_finished(snapshot: HeatState) -> None:
+    """Start the cooldown when ``snapshot``'s heat is fully scored and none is running.
+
+    Idempotent and guarded: the write applies only while that heat is still current,
+    has no cooldown and is still fully scored.
+    """
+    from beerpong_api.dal.heat import _update_state_if  # pyright: ignore[reportPrivateUsage]
+
     if (
         not _has_cooldown_flow(snapshot)
         or snapshot.cooldown_ends_at is not None
+        or not snapshot.stored_matchups
         or not is_heat_finished(snapshot, list_matches())
     ):
         return
@@ -152,6 +162,7 @@ def on_score_recorded() -> None:
             _has_cooldown_flow(latest)
             and latest.current_heat == expected_heat
             and latest.cooldown_ends_at is None
+            and is_heat_finished(latest, list_matches())
         )
 
     _, applied = _update_state_if(
@@ -188,8 +199,12 @@ def auto_advance_if_due() -> bool:
     """Advance the shuffled heat if its cooldown has passed; True when this call did it.
 
     Guarded: the advance applies only while the heat observed here is still the
-    current one and its cooldown is still due, and the write carries an etag
-    condition. A concurrent poll that already advanced makes this a no-op.
+    current one, is still fully scored and its cooldown is still due, and the write
+    carries an etag condition. A concurrent poll that already advanced, or a score
+    deleted since the cooldown started, makes this a no-op.
+
+    Also self-heals a finished heat that has no cooldown (``on_score_recorded`` gave
+    up after losing the etag race): the cooldown is started here instead.
     """
     from beerpong_api.dal.heat import (
         _get_heat_state,  # pyright: ignore[reportPrivateUsage]
@@ -197,20 +212,28 @@ def auto_advance_if_due() -> bool:
     )
 
     snapshot = _get_heat_state()
+    if snapshot.cooldown_ends_at is None:
+        _start_cooldown_if_finished(snapshot)  # no-op unless the heat is finished
+        return False
     if not _is_cooldown_due(snapshot):
         return False
     expected_heat = snapshot.current_heat
 
     def _guard(latest: HeatState) -> bool:
-        return latest.current_heat == expected_heat and _is_cooldown_due(latest)
+        return (
+            latest.current_heat == expected_heat
+            and _is_cooldown_due(latest)
+            and is_heat_finished(latest, list_matches())
+        )
 
-    _, applied = _update_state_if(
+    advanced, applied = _update_state_if(
         _guard,
         lambda latest: advance_shuffled_state(latest, list_players(), list_matches()),
     )
     if not applied:
         return False
-    votes.clear_votes()
+    # Votes cast for the new heat in the gap since the write are valid; only older ones go.
+    votes.clear_votes(before_heat=advanced.current_heat)
     refresh_schedule(draw_lineup=True)  # forecast for the heat after the one just promoted
     return True
 
@@ -277,7 +300,9 @@ def _start_timer_if_decided(state: HeatState) -> None:
             and latest.heat_timer_started_at is None
         )
 
+    # A lost race raises (HTTP 503): the vote is stored, so the voter's retry re-decides it.
     _update_state_if(
         _guard,
         lambda latest: latest.model_copy(update={"heat_timer_started_at": timer_start_iso()}),
+        raise_on_conflict=True,
     )

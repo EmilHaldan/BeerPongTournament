@@ -5,7 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from azure.cosmos.exceptions import CosmosAccessConditionFailedError
+from azure.cosmos.exceptions import (
+    CosmosAccessConditionFailedError,
+    CosmosResourceNotFoundError,
+)
 
 from beerpong_api.dal.heat import _save_heat_state  # pyright: ignore[reportPrivateUsage]
 from beerpong_api.db.client import (
@@ -74,7 +77,7 @@ class FakeContainer:
     ) -> None:
         item_id = item if isinstance(item, str) else str(item.get("id", ""))
         if item_id not in self._items:
-            raise KeyError(item_id)
+            raise CosmosResourceNotFoundError(status_code=404, message="not found")
         self._items.pop(item_id)
 
 

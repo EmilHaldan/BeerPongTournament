@@ -435,6 +435,7 @@ def admin_reset(
 
     deleted = reset_matches()
     refresh_schedule()  # the recorded history is a forecast input
+    on_score_removed()  # nothing is scored any more, so a running cooldown must stop
     return {"deleted": deleted, "status": "ok"}
 
 

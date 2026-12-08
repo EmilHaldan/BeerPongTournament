@@ -266,9 +266,11 @@ def test_concurrent_poll_during_advance_does_not_advance_twice(
     real_advance = heat_flow.advance_shuffled_state
     nested_polls: list[int] = []
     fired: list[bool] = []
+    advanced_states: list[HeatState] = []
 
     def advance_with_rival_poll(*args: Any, **kwargs: Any) -> Any:
         advanced = real_advance(*args, **kwargs)
+        advanced_states.append(advanced)
         if not fired:
             fired.append(True)
             # A second client polls between this one's read and its write and wins the race.
@@ -281,7 +283,9 @@ def test_concurrent_poll_during_advance_does_not_advance_twice(
 
     def spy_save(state: HeatState, etag: str | None) -> bool:
         saved = real_save(state, etag)
-        saves.append((state.current_heat, saved))
+        # Only the advance writes; lineup / forecast persists use the same conditional save.
+        if any(state is advanced for advanced in advanced_states):
+            saves.append((state.current_heat, saved))
         return saved
 
     monkeypatch.setattr(heat, "_save_heat_state_if_unchanged", spy_save)

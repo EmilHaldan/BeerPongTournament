@@ -12,6 +12,9 @@ per-player ranking (``compute_player_leaderboard``):
 * Every 1v1 ``HeatMatchup`` carries exactly one player id per side and the players'
   display names as team names, so scoring (``dal/shuffle.validate_lineup``) and
   vote-to-start (``dal/heat_flow``) work on it unchanged. A 2-player heat needs both votes.
+* Bracket heats are numbered above every existing match's heat, so a stale regular-phase
+  match (left behind when an admin set the heat back) can never share a heat + table with a
+  bracket game.
 * The bracket is admin-driven: ``POST /heat/start-next`` advances it, there is no cooldown
   or auto-advance (both are regular-phase only). Votes are cleared at every transition.
 * Recording the Final freezes the tournament, moves the phase to ``complete`` and fixes the
@@ -25,14 +28,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from beerpong_api.dal import shuffle
 from beerpong_api.dal._normalize import normalize_name
 from beerpong_api.dal.heat_flow import is_heat_finished
 from beerpong_api.dal.matches import list_matches
 from beerpong_api.dal.players import list_players
 from beerpong_api.dal.votes import clear_votes
 from beerpong_api.db.models import (
+    KNOCKOUT_TIE_MESSAGE,
     HeatMatchup,
     HeatState,
+    KnockoutRound,
     MatchResult,
     Player,
     PlayerLeaderboardEntry,
@@ -42,8 +48,8 @@ KNOCKOUT_PLAYERS = 4
 # Two tables are enough to play both semi-finals at once.
 SEMIFINAL_TABLES = 2
 
-TIE_MESSAGE = "Knockout matches cannot end in a tie — play sudden death until someone scores."
 ALREADY_STARTED_MESSAGE = "Knockout has already started"
+CHANGED_MESSAGE = "The standings or results changed while this was being applied. Reload and retry."
 
 
 @dataclass(frozen=True)
@@ -120,17 +126,50 @@ def _bracket_reset() -> dict[str, object]:
 
 
 # ---------------------------------------------------------------------------
+# Bracket rounds (the API contract for the front end)
+# ---------------------------------------------------------------------------
+
+
+def bracket_rounds(state: HeatState) -> tuple[KnockoutRound | None, KnockoutRound | None]:
+    """``(round of the current heat, round held in next_matchups)`` for a shuffled bracket.
+
+    Both are None in the regular phase and in fixed mode. One table: SF1 is current while SF2
+    waits in ``knockout_pending`` (``next_matchups``); then SF2 is current. Two or more
+    tables: both semi-finals share one heat (``sf``). The finished tournament still reports
+    the Final as its current round.
+    """
+    if state.mode != "shuffled" or state.phase == "regular":
+        return None, None
+    if state.phase in {"finals", "complete"}:
+        return "final", None
+    if not state.stored_matchups:
+        return None, None
+    if len(state.stored_matchups) >= SEMIFINAL_TABLES:
+        return "sf", None
+    if state.knockout_pending:
+        return "sf1", "sf2"
+    return "sf2", None
+
+
+# ---------------------------------------------------------------------------
 # Start
 # ---------------------------------------------------------------------------
+
+
+def _first_free_heat(state: HeatState, matches: list[MatchResult]) -> int:
+    """The first heat number above the current heat and above every recorded match's heat."""
+    return max([state.current_heat, *(m.heat for m in matches)]) + 1
 
 
 def start_shuffled_knockout() -> None:
     """Seed the top four players and persist the semi-final heat (admin).
 
     Raises ``ValueError`` (HTTP 400) when the knockout already started or fewer than four
-    active players have an APPG. The state write is conditional on the regular phase, so two
-    concurrent starts cannot both seed.
+    active players have an APPG. The state write is conditional on the regular phase and
+    re-checks the seeds against the latest results, so two concurrent starts cannot both
+    seed and a score recorded since the gate was read cannot leave stale seeds.
     """
+    # Lazy: dal.heat imports this module; these are the DAL's own state helpers.
     from beerpong_api.dal.heat import (  # pyright: ignore[reportPrivateUsage]
         _get_heat_state,
         _update_state_if,
@@ -139,11 +178,25 @@ def start_shuffled_knockout() -> None:
     snapshot = _get_heat_state()
     if snapshot.phase != "regular":
         raise ValueError(ALREADY_STARTED_MESSAGE)
-    gate = evaluate_gate(snapshot, list_players(), list_matches())
+    matches = list_matches()
+    gate = evaluate_gate(snapshot, list_players(), matches)
     if not gate.allowed:
         raise ValueError(gate.reason or "Knockout is not available")
 
     seeds = [(e.player_id, normalize_name(e.name)) for e in gate.seeds]
+    seed_ids = [pid for pid, _ in seeds]
+    first_heat = _first_free_heat(snapshot, matches)
+
+    def _guard(latest: HeatState) -> bool:
+        if latest.mode != "shuffled" or latest.phase != "regular":
+            return False
+        fresh = list_matches()
+        fresh_gate = evaluate_gate(latest, list_players(), fresh)
+        return (
+            fresh_gate.allowed
+            and [e.player_id for e in fresh_gate.seeds] == seed_ids
+            and _first_free_heat(latest, fresh) == first_heat
+        )
 
     def _update(latest: HeatState) -> HeatState:
         both_at_once = latest.tables >= SEMIFINAL_TABLES
@@ -153,22 +206,21 @@ def start_shuffled_knockout() -> None:
             update={
                 **_bracket_reset(),
                 "phase": "semifinals",
-                "current_heat": latest.current_heat + 1,
+                "current_heat": first_heat,
                 "knockout_seeds": [name for _, name in seeds],
-                "knockout_seed_player_ids": [pid for pid, _ in seeds],
+                "knockout_seed_player_ids": seed_ids,
                 "stored_matchups": [sf1, sf2] if both_at_once else [sf1],
                 "knockout_pending": [] if both_at_once else [sf2],
             }
         )
 
-    _, applied = _update_state_if(
-        lambda latest: latest.mode == "shuffled" and latest.phase == "regular",
-        _update,
-        raise_on_conflict=True,
-    )
+    latest, applied = _update_state_if(_guard, _update, raise_on_conflict=True)
     if not applied:
-        raise ValueError(ALREADY_STARTED_MESSAGE)
-    clear_votes()
+        if latest.mode == "shuffled" and latest.phase != "regular":
+            raise ValueError(ALREADY_STARTED_MESSAGE)
+        raise ValueError(CHANGED_MESSAGE)
+    # Votes already cast for the bracket's first heat in the write-to-clear gap are valid.
+    clear_votes(before_heat=first_heat)
 
 
 # ---------------------------------------------------------------------------
@@ -179,7 +231,14 @@ def start_shuffled_knockout() -> None:
 def _recorded_by_table(
     state: HeatState, matches: list[MatchResult]
 ) -> dict[int | None, MatchResult]:
-    return {m.table: m for m in matches if m.heat == state.current_heat and m.phase == state.phase}
+    """The standing match per table of the current bracket heat (see ``oldest_match``)."""
+    in_heat = [m for m in matches if m.heat == state.current_heat and m.phase == state.phase]
+    by_table: dict[int | None, MatchResult] = {}
+    for table in {m.table for m in in_heat}:
+        standing = shuffle.oldest_match(m for m in in_heat if m.table == table)
+        if standing is not None:
+            by_table[table] = standing
+    return by_table
 
 
 def _require_heat_decided(state: HeatState, matches: list[MatchResult]) -> None:
@@ -196,13 +255,13 @@ def _require_heat_decided(state: HeatState, matches: list[MatchResult]) -> None:
                 )
             raise ValueError("The Semi-final must be recorded before advancing to Finals")
         if match.team1_score == match.team2_score:
-            raise ValueError(TIE_MESSAGE)
+            raise ValueError(KNOCKOUT_TIE_MESSAGE)
 
 
 def _winner_id(match: MatchResult) -> str:
     """The winning player's id of a decided 1v1 match."""
     if match.team1_score == match.team2_score:
-        raise ValueError(TIE_MESSAGE)
+        raise ValueError(KNOCKOUT_TIE_MESSAGE)
     side = (
         match.team1_player_ids if match.team1_score > match.team2_score else match.team2_player_ids
     )
@@ -210,15 +269,16 @@ def _winner_id(match: MatchResult) -> str:
 
 
 def _semifinal_winner(matches: list[MatchResult], first: str, second: str) -> str:
-    """Winner (player id) of the recorded semi-final between ``first`` and ``second``."""
+    """Winner (player id) of the standing semi-final between ``first`` and ``second``."""
     pair = {first, second}
-    for match in matches:
-        if (
-            match.phase == "semifinals"
-            and {*match.team1_player_ids, *match.team2_player_ids} == pair
-        ):
-            return _winner_id(match)
-    raise ValueError("Both Semi-final matches must be recorded before advancing to Finals")
+    standing = shuffle.oldest_match(
+        m
+        for m in matches
+        if m.phase == "semifinals" and {*m.team1_player_ids, *m.team2_player_ids} == pair
+    )
+    if standing is None:
+        raise ValueError("Both Semi-final matches must be recorded before advancing to Finals")
+    return _winner_id(standing)
 
 
 def _final_matchup(state: HeatState, matches: list[MatchResult]) -> HeatMatchup:
@@ -231,42 +291,55 @@ def _final_matchup(state: HeatState, matches: list[MatchResult]) -> HeatMatchup:
     return _one_v_one((winner1, names[winner1]), (winner2, names[winner2]), table=1)
 
 
+def _next_bracket_fields(state: HeatState, matches: list[MatchResult]) -> dict[str, object]:
+    """State fields that move the bracket on from the decided heat of ``state``.
+
+    Raises ``ValueError`` while a game of the heat is missing or tied.
+    """
+    _require_heat_decided(state, matches)
+    if state.knockout_pending:
+        return {"stored_matchups": list(state.knockout_pending), "knockout_pending": []}
+    return {"phase": "finals", "stored_matchups": [_final_matchup(state, matches)]}
+
+
 def advance_shuffled_knockout(state: HeatState) -> None:
     """Move the shuffled bracket on from a decided semi-final heat (admin).
 
     With one table the first semi-final hands over to the second; after the last
     semi-final the Final is set up from both winners. Raises ``ValueError`` (HTTP 400) when a
-    game of the heat is missing or tied, or when the bracket moved on in the meantime.
+    game of the heat is missing or tied, or when the bracket moved on or a result changed
+    in the meantime (the write re-derives the next heat from the latest results).
     """
+    # Lazy: dal.heat imports this module; this is the DAL's own state helper.
     from beerpong_api.dal.heat import _update_state_if  # pyright: ignore[reportPrivateUsage]
 
-    matches = list_matches()
-    _require_heat_decided(state, matches)
-    if state.knockout_pending:
-        update: dict[str, object] = {
-            "stored_matchups": list(state.knockout_pending),
-            "knockout_pending": [],
-        }
-    else:
-        update = {
-            "phase": "finals",
-            "stored_matchups": [_final_matchup(state, matches)],
-        }
+    update = _next_bracket_fields(state, list_matches())
 
-    _, applied = _update_state_if(
-        lambda latest: (
-            latest.mode == "shuffled"
-            and latest.phase == state.phase
-            and latest.current_heat == state.current_heat
-        ),
+    def _guard(latest: HeatState) -> bool:
+        if (
+            latest.mode != "shuffled"
+            or latest.phase != state.phase
+            or latest.current_heat != state.current_heat
+        ):
+            return False
+        try:
+            return _next_bracket_fields(latest, list_matches()) == update
+        except ValueError:
+            return False
+
+    latest, applied = _update_state_if(
+        _guard,
         lambda latest: latest.model_copy(
             update={**_bracket_reset(), **update, "current_heat": latest.current_heat + 1}
         ),
         raise_on_conflict=True,
     )
     if not applied:
+        if latest.phase == state.phase and latest.current_heat == state.current_heat:
+            raise ValueError(CHANGED_MESSAGE)
         raise ValueError("The bracket has already moved on. Reload the page.")
-    clear_votes()
+    # Votes cast for the new heat in the write-to-clear gap are valid; only older ones go.
+    clear_votes(before_heat=state.current_heat + 1)
 
 
 # ---------------------------------------------------------------------------
@@ -274,19 +347,25 @@ def advance_shuffled_knockout(state: HeatState) -> None:
 # ---------------------------------------------------------------------------
 
 
-def complete_if_final_recorded(*, raise_on_conflict: bool) -> bool:
+def complete_if_final_recorded(
+    *, raise_on_conflict: bool, snapshot: HeatState | None = None
+) -> bool:
     """Freeze the tournament and set phase ``complete`` once the Final is recorded.
 
     Idempotent and guarded: applies only while the same Final heat is current and still
     scored. Called after the Final is scored and, as a self-heal for a lost write, from the
-    ``GET /heat`` poll (``raise_on_conflict=False`` there). Returns True when this call did it.
+    ``GET /heat`` poll. Both callers pass ``raise_on_conflict=False``: the Final is already
+    stored by then, so a lost write must not fail the request, the next poll finishes it.
+    ``snapshot`` is a state the caller just read (the poll shares one read). Returns True
+    when this call did it.
     """
+    # Lazy: dal.heat imports this module; these are the DAL's own state helpers.
     from beerpong_api.dal.heat import (  # pyright: ignore[reportPrivateUsage]
         _get_heat_state,
         _update_state_if,
     )
 
-    snapshot = _get_heat_state()
+    snapshot = _get_heat_state() if snapshot is None else snapshot
     if snapshot.mode != "shuffled" or snapshot.phase != "finals":
         return False
     if not is_heat_finished(snapshot, list_matches()):

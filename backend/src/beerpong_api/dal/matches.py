@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from beerpong_api.db.client import get_container
-from beerpong_api.db.models import HeatState, MatchCreate, MatchResult
+from beerpong_api.db.models import KNOCKOUT_TIE_MESSAGE, HeatState, MatchCreate, MatchResult
 
 
 class DuplicateMatchError(Exception):
@@ -94,9 +94,7 @@ def _insert_shuffled_match(payload: MatchCreate, state: HeatState) -> MatchResul
     if payload.team1_score > max_cups or payload.team2_score > max_cups:
         raise ValueError(f"Scores must be between 0 and {max_cups}")
     if state.phase != "regular" and payload.team1_score == payload.team2_score:
-        raise ValueError(
-            "Knockout matches cannot end in a tie — play sudden death until someone scores."
-        )
+        raise ValueError(KNOCKOUT_TIE_MESSAGE)
 
     match = MatchResult(
         team1_name=scheduled.team1_name,
@@ -116,10 +114,13 @@ def _insert_shuffled_match(payload: MatchCreate, state: HeatState) -> MatchResul
 
         on_score_recorded()
     elif state.phase == "finals":
-        # The Final is a single game: the champion is known, so freeze and complete.
+        # The Final is a single game: the champion is known, so freeze and complete. The
+        # score is already stored, so a lost completing write must not fail the request (the
+        # client would retry something that succeeded and hit the duplicate check): the next
+        # GET /heat finishes it, and ``champion`` may be null on this response until then.
         from beerpong_api.dal.knockout import complete_if_final_recorded
 
-        complete_if_final_recorded(raise_on_conflict=True)
+        complete_if_final_recorded(raise_on_conflict=False)
     # Bracket heats have no cooldown: the admin advances them (POST /heat/start-next).
     return match
 
@@ -180,9 +181,7 @@ def insert_match(payload: MatchCreate) -> MatchResult:
             )
 
     if phase in {"semifinals", "finals"} and payload.team1_score == payload.team2_score:
-        raise ValueError(
-            "Knockout matches cannot end in a tie — play sudden death until someone scores."
-        )
+        raise ValueError(KNOCKOUT_TIE_MESSAGE)
 
     match = MatchResult(
         team1_name=team1,

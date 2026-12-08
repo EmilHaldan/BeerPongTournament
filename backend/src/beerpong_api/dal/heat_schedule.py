@@ -173,11 +173,15 @@ def ensure_forecast(
 
     A forecast whose ``forecast_key`` still equals the live inputs is served
     as stored (so a refresh never re-rolls it). Otherwise it is recomputed and
-    persisted. Knockout phases carry no forecast. ``players`` / ``matches`` can
-    be passed when the caller already loaded them. ``only_if_missing`` is the
-    read-path fallback: it computes only when no forecast was ever stored.
+    persisted. Shuffled bracket phases carry no forecast and write nothing. ``players`` /
+    ``matches`` can be passed when the caller already loaded them. ``only_if_missing`` is
+    the read-path fallback: it computes only when no forecast was ever stored.
     """
     if only_if_missing and state.forecast_key is not None:
+        return state
+    if state.mode == "shuffled" and state.phase != "regular":
+        # The bracket transitions already cleared the forecast fields; writing an empty
+        # forecast again per transition would be a pointless extra write.
         return state
 
     matches = list_matches() if matches is None else matches
@@ -296,14 +300,13 @@ def _match_as_matchup(match: MatchResult) -> HeatMatchup:
 
 def _slot_match(mu: HeatMatchup, heat_matches: list[MatchResult]) -> MatchResult | None:
     """The recorded match played by exactly this lineup slot (same table, same players)."""
-    for match in heat_matches:
-        if (
-            match.table == mu.table
-            and match.team1_player_ids == mu.team1_player_ids
-            and match.team2_player_ids == mu.team2_player_ids
-        ):
-            return match
-    return None
+    return shuffle.oldest_match(
+        match
+        for match in heat_matches
+        if match.table == mu.table
+        and match.team1_player_ids == mu.team1_player_ids
+        and match.team2_player_ids == mu.team2_player_ids
+    )
 
 
 def build_shuffled_view(state: HeatState) -> ShuffledView:

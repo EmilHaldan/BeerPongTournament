@@ -425,6 +425,16 @@ def display_names(player_ids: Iterable[str], players: Iterable[Player]) -> list[
     return sorted(by_id[pid] for pid in player_ids if pid in by_id)
 
 
+def oldest_match(candidates: Iterable[MatchResult]) -> MatchResult | None:
+    """The first-submitted match among ``candidates`` (None when empty).
+
+    Duplicate documents for one slot are possible through the documented check-then-insert
+    race; every lookup of "the match of a slot" uses this one rule so the heat view, the
+    bracket advance and the champion cannot disagree about which score stands.
+    """
+    return min(candidates, key=lambda m: (m.created_at, m.id), default=None)
+
+
 def recorded_tables(matches: Iterable[MatchResult], heat: int) -> set[int]:
     """Table numbers that already have a score recorded for ``heat``."""
     return {m.table for m in matches if m.heat == heat and m.table is not None}

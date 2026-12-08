@@ -41,10 +41,12 @@ from beerpong_api.db.models import (
     DEFAULT_TABLES_BY_MODE,
     DEFAULT_TIMER_SECONDS,
     DEFAULT_VOTE_THRESHOLD_PCT,
+    KNOCKOUT_TIE_MESSAGE,
     TOURNAMENT_MODES,
     HeatInfo,
     HeatMatchup,
     HeatState,
+    KnockoutRound,
     LeaderboardEntry,
     MatchResult,
     TournamentMode,
@@ -464,6 +466,8 @@ def _make_heat_info(
     knockout_warning: str | None = None,
     knockout_blocked_reason: str | None = None,
     champion: tuple[str, str] | None = None,
+    knockout_round: KnockoutRound | None = None,
+    next_knockout_round: KnockoutRound | None = None,
 ) -> HeatInfo:
     """Assemble the API view; the single place the shared HeatInfo fields are set."""
     votes, votes_required = votes_view(state)
@@ -499,6 +503,8 @@ def _make_heat_info(
         knockout_warning=knockout_warning,
         champion=champion[0] if champion else None,
         champion_player_id=champion[1] if champion else None,
+        knockout_round=knockout_round,
+        next_knockout_round=next_knockout_round,
     )
 
 
@@ -519,6 +525,7 @@ def get_heat_info() -> HeatInfo:
         view = build_shuffled_view(state)
         gate = knockout.evaluate_gate(view.state, view.players, view.matches)
         in_bracket = view.state.phase != "regular"
+        current_round, next_round = knockout.bracket_rounds(view.state)
         return _make_heat_info(
             view.state,
             matchups=view.matchups,
@@ -532,6 +539,8 @@ def get_heat_info() -> HeatInfo:
             next_matchups=list(view.state.knockout_pending) if in_bracket else None,
             knockout_warning=gate.warning,
             knockout_blocked_reason=gate.reason,
+            knockout_round=current_round,
+            next_knockout_round=next_round,
             champion=(
                 knockout.champion_of(view.matchups) if view.state.phase == "complete" else None
             ),
@@ -546,8 +555,9 @@ def poll_heat_info() -> HeatInfo:
     write, so any number of clients polling at once advance the heat exactly once. It also
     finishes a knockout whose recorded Final lost its completing write.
     """
-    auto_advance_if_due()
-    knockout.complete_if_final_recorded(raise_on_conflict=False)
+    snapshot = _get_heat_state()  # one read shared by both self-healing steps
+    auto_advance_if_due(snapshot)
+    knockout.complete_if_final_recorded(raise_on_conflict=False, snapshot=snapshot)
     return get_heat_info()
 
 
@@ -788,9 +798,7 @@ def _advance_to_finals(state: HeatState) -> HeatInfo:
             raise ValueError("Both Semi-final matches must be recorded before advancing to Finals")
         s1, s2 = sf_matches[key]
         if s1 == s2:
-            raise ValueError(
-                "Knockout matches cannot end in a tie — play sudden death until someone scores."
-            )
+            raise ValueError(KNOCKOUT_TIE_MESSAGE)
         t1, t2 = key  # already alphabetically sorted
         winners.append(t1 if s1 > s2 else t2)
 

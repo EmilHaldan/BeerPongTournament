@@ -13,6 +13,15 @@ from pydantic import BaseModel, Field
 # ---------------------------------------------------------------------------
 
 TournamentMode = Literal["fixed", "shuffled"]
+
+# Shuffled 1v1 knockout: which bracket round a heat holds. ``sf`` is both semi-finals in one
+# shared heat (two or more tables); ``sf1`` / ``sf2`` are single semi-finals on one table.
+KnockoutRound = Literal["sf1", "sf2", "sf", "final"]
+
+# Shown to the client whenever a knockout game ends level (both modes, every entry point).
+KNOCKOUT_TIE_MESSAGE = (
+    "Knockout matches cannot end in a tie — play sudden death until someone scores."
+)
 TOURNAMENT_MODES: tuple[TournamentMode, ...] = ("fixed", "shuffled")
 
 # A fresh / empty state container starts in Shuffled mode.
@@ -195,7 +204,9 @@ class HeatInfo(BaseModel):
     # (``teams_sitting_out`` / ``next_sitting_out`` carry their display names).
     sitting_out_player_ids: list[str] = []
     next_sitting_out_player_ids: list[str] = []
-    # Forecast for the next heat (both modes); subject to change.
+    # Regular phase: the forecast for the next heat (both modes); subject to change. Shuffled
+    # bracket phases: the semi-final still waiting for its own heat (``next_knockout_round``
+    # says which), empty otherwise.
     next_matchups: list[HeatMatchup] = []
     next_sitting_out: list[str] = []
     # Shuffled mode: server timestamp the finished heat auto-advances at (null otherwise),
@@ -206,9 +217,16 @@ class HeatInfo(BaseModel):
     # Shuffled regular phase: text warning when the active players have not all played the same
     # number of games. Informational only; it never blocks starting the knockout.
     knockout_warning: str | None = None
-    # Shuffled mode, phase "complete": the single-player champion (display name and id).
+    # Shuffled mode, phase "complete": the single-player champion (display name and id). Null
+    # right after the Final is stored if its completing write was lost (the ``POST /matches``
+    # still succeeds); the next ``GET /heat`` finishes the tournament and sets it.
     champion: str | None = None
     champion_player_id: str | None = None
+    # Shuffled 1v1 knockout only (null in the regular phase and in fixed mode): the bracket
+    # round of the current heat's matchups (``complete`` still reports ``final``), and the
+    # round ``next_matchups`` holds while a bracket runs (``sf2`` with one table, else null).
+    knockout_round: KnockoutRound | None = None
+    next_knockout_round: KnockoutRound | None = None
 
 
 # ---------------------------------------------------------------------------

@@ -13,6 +13,6 @@ run:
 open:
     start http://localhost:3000
 
-# Run the frontend unit tests (Node built-in runner, no npm packages)
+# Run the frontend unit tests (Node built-in runner, no npm packages; needs Node 22+, see README)
 test:
     node --test "tests/*.test.js"

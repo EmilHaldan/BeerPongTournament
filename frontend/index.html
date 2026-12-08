@@ -89,7 +89,8 @@
           </div>
         </div>
       </div>
-      <div id="winner-banner" class="winner-banner hidden"></div>
+      <!-- Persistent live region: the champion text is swapped in, so it is announced once. -->
+      <div id="winner-banner" class="winner-banner" role="status"></div>
 
       <!-- Shuffled mode: the finished heat stays visible while the next one is prepared. -->
       <section id="heat-cooldown" class="heat-cooldown shuffled-only hidden" aria-label="Next heat countdown">
@@ -253,7 +254,7 @@
       </div>
 
       <div id="teams-view-players" class="teams-view active">
-        <h2>Registered Players</h2>
+        <h2 id="players-heading" tabindex="-1">Registered Players</h2>
         <p id="self-hint" class="self-hint">Tick your name to highlight it across the app.</p>
         <table id="players-table">
           <thead>

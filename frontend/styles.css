@@ -1747,6 +1747,15 @@ tbody tr:hover {
   box-shadow: 0 0 24px rgba(255, 215, 0, 0.35);
 }
 
+/* The banner is a persistent live region (so the champion is announced once); while it
+   has no text it stays in the accessibility tree but takes no space and paints nothing. */
+.winner-banner:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+
 /* ── Tournament mode (Fixed Teams / Shuffled Teams) ─────────────────── */
 
 /* body[data-mode] is set from the server's mode (or primed from the cached
@@ -2662,18 +2671,19 @@ body[data-mode="shuffled"] #players-body tr.player-inactive {
   font-weight: 700;
 }
 
-.vote-btn:hover {
-  background: var(--accent);
-}
-
 .vote-btn.is-withdraw {
   background: var(--surface2);
   border: 1px solid var(--text-muted);
 }
 
-.vote-btn.is-withdraw:hover {
-  background: var(--surface2);
-  filter: brightness(1.2);
+/* Hover only where there is a real pointer (a tap would leave :hover stuck on touch)
+   and never on a blocked button. Both states darken the ground, so the label contrast
+   can only improve: white on --accent-strong stays above AA, and so does the light
+   label on the withdraw button's --surface2. */
+@media (hover: hover) {
+  .vote-btn:not([aria-disabled="true"]):hover {
+    filter: brightness(0.88);
+  }
 }
 
 .vote-btn[aria-disabled="true"] {

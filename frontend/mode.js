@@ -369,7 +369,7 @@ async function confirmModeSwitch() {
     modeSwitchInFlight = false;
     modeSwitchAbort = null;
     closeModeModal();
-    renderHeatInfo(data);
+    applyHeatInfoFromAction(data);
     loadAdminHeatInfo();
     loadAdminPlayers();
     loadAdminTeams();
@@ -440,7 +440,7 @@ modeEl("reshuffle-btn").addEventListener("click", async () => {
     if (!resp.ok) throw new Error(await readErrorMessage(resp));
     const data = await resp.json().catch(() => null);
     if (data && typeof data.current_heat === "number") {
-      renderHeatInfo(data);
+      applyHeatInfoFromAction(data);
     } else {
       loadHeatInfo();
     }

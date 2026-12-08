@@ -7,7 +7,8 @@
    Player names are user-supplied: they reach the DOM through playerNameHtml()
    (escapes) or textContent, never through raw string concatenation. */
 
-const VOTE_RETRY_DELAY_MS = 1000; // the server's Retry-After for a retryable 503
+const BUSY_RETRY_DELAY_MS = 1000; // used when a 503 carries no readable Retry-After
+const BUSY_RETRY_MAX_DELAY_MS = 5000; // never wait longer than this on a Retry-After
 const COOLDOWN_TICK_MS = 250;
 // Mirrors the backend's cooldown length (dal/heat_flow.py COOLDOWN_SECONDS). Only used
 // when the server clock cannot be read (see serverClock): it bounds the display.
@@ -17,6 +18,11 @@ const COOLDOWN_SECONDS = 60;
 const CLOCK_MAX_POLL_GAP_MS = 2500;
 // Polls run every second, so a cooldown seen for the first time began ~half a poll ago.
 const CLOCK_OBSERVATION_LAG_MS = 500;
+// The Date header is truncated to whole seconds and every poll has its own latency, so
+// two samples of the same clock differ by a few hundred ms. A new sample only replaces
+// the current offset when it moves by more than this; otherwise the offset (and with it
+// the countdown) stays put instead of repeating or skipping a second on every poll.
+const CLOCK_RESYNC_THRESHOLD_MS = 1500;
 
 // ── Server clock ─────────────────────────────────────────────────────
 //
@@ -43,14 +49,26 @@ function parseServerTime(iso) {
   return Date.parse(iso);
 }
 
+// Adopt an offset sample from `source`. The first sample of a source always lands;
+// later samples of the same source only when the clock really moved (see
+// CLOCK_RESYNC_THRESHOLD_MS).
+function adoptClockOffset(offsetMs, source) {
+  const isSameSource = serverClock.source === source;
+  if (isSameSource && Math.abs(offsetMs - serverClock.offsetMs) <= CLOCK_RESYNC_THRESHOLD_MS) {
+    return false;
+  }
+  serverClock.offsetMs = offsetMs;
+  serverClock.source = source;
+  return true;
+}
+
 // Date has one-second resolution (truncated), so the true instant is in the second
 // that follows it.
 function noteServerDateHeader(resp, receivedAtMs = Date.now()) {
   const raw = resp && resp.headers ? resp.headers.get("Date") : null;
   const serverMs = raw ? Date.parse(raw) : NaN;
   if (!Number.isFinite(serverMs)) return false;
-  serverClock.offsetMs = serverMs + 500 - receivedAtMs;
-  serverClock.source = "header";
+  adoptClockOffset(serverMs + 500 - receivedAtMs, "header");
   return true;
 }
 
@@ -62,8 +80,7 @@ function noteHeatForClock(heatInfo, receivedAtMs = Date.now()) {
     receivedAtMs - clockWatch.seenAtMs <= CLOCK_MAX_POLL_GAP_MS;
   if (hasCooldown && followsPreviousPoll && !clockWatch.hadCooldown && serverClock.source !== "header") {
     const startedAtMs = endsMs - COOLDOWN_SECONDS * 1000;
-    serverClock.offsetMs = startedAtMs + CLOCK_OBSERVATION_LAG_MS - receivedAtMs;
-    serverClock.source = "transition";
+    adoptClockOffset(startedAtMs + CLOCK_OBSERVATION_LAG_MS - receivedAtMs, "transition");
   }
   clockWatch.heat = heatInfo.current_heat;
   clockWatch.hadCooldown = hasCooldown;
@@ -96,18 +113,16 @@ function flowEl(id) {
   return document.getElementById(id);
 }
 
-function setTextIfChanged(el, text) {
-  if (el && el.textContent !== text) el.textContent = text;
-}
-
+// Paints the countdown and returns the whole seconds left.
 function paintCooldown() {
-  if (heatFlow.cooldownEndsMs === null) return;
+  if (heatFlow.cooldownEndsMs === null) return 0;
   const remaining = cooldownRemainingSeconds(
     heatFlow.cooldownEndsMs,
     serverNowMs(),
     serverClock.source !== "device",
   );
   setTextIfChanged(flowEl("heat-cooldown-time"), "Next heat in " + formatCountdown(remaining));
+  return remaining;
 }
 
 function stopCooldownTicker() {
@@ -115,6 +130,18 @@ function stopCooldownTicker() {
     clearInterval(heatFlow.cooldownTicker);
     heatFlow.cooldownTicker = null;
   }
+}
+
+function tickCooldown() {
+  if (paintCooldown() <= 0) stopCooldownTicker();
+}
+
+// The countdown only needs repainting while the Heat tab is on screen; elsewhere (or
+// once it reads 00:00) the 4 Hz ticker would just burn battery. The 1 s poll restarts
+// it when the tab comes back.
+function isHeatTabActive() {
+  const tab = document.getElementById("tab-nextheat");
+  return !!tab && tab.classList.contains("active");
 }
 
 function renderCooldown(heatInfo) {
@@ -134,9 +161,11 @@ function renderCooldown(heatInfo) {
   heatFlow.cooldownEndsMs = endsMs;
   block.classList.remove("hidden");
   setTextIfChanged(flowEl("heat-cooldown-label"), `Heat ${heatInfo.current_heat} finished`);
-  paintCooldown();
-  if (heatFlow.cooldownTicker === null) {
-    heatFlow.cooldownTicker = setInterval(paintCooldown, COOLDOWN_TICK_MS);
+  const secondsLeft = paintCooldown();
+  if (secondsLeft <= 0 || !isHeatTabActive()) {
+    stopCooldownTicker();
+  } else if (heatFlow.cooldownTicker === null) {
+    heatFlow.cooldownTicker = setInterval(tickCooldown, COOLDOWN_TICK_MS);
   }
   // Tell assistive tech once per cooldown; the per-second digits stay silent.
   if (heatFlow.announcedCooldown !== heatInfo.cooldown_ends_at) {
@@ -256,33 +285,48 @@ function renderVotePanel(heatInfo) {
 
 const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// POST /heat/vote. A 503 means nothing was written: retry once after a second, then
-// say so in plain words. Any other server error is shown verbatim.
-async function postVote(playerId, vote) {
+const SERVER_BUSY_MESSAGE = "The server is busy right now. Please try again in a moment.";
+const SERVER_UNREACHABLE_MESSAGE =
+  "Could not reach the server. Check your connection and try again.";
+
+// How long to wait before the one retry: the server's Retry-After (seconds) when the
+// browser lets us read it, otherwise one second. Bounded so a bad header cannot stall.
+function busyRetryDelayMs(resp) {
+  const raw = resp && resp.headers ? resp.headers.get("Retry-After") : null;
+  const seconds = raw === null ? NaN : Number(raw);
+  if (!Number.isFinite(seconds) || seconds < 0) return BUSY_RETRY_DELAY_MS;
+  return Math.min(seconds * 1000, BUSY_RETRY_MAX_DELAY_MS);
+}
+
+// fetch() for the endpoints that can answer 503 (the server's per-heat lock was busy;
+// nothing was written, so repeating the request is safe). Retries once, then throws an
+// Error with a plain-words message. Every other status is returned for the caller to
+// handle (readErrorMessage), and a network failure becomes a friendly Error too.
+async function fetchRetryOnBusy(url, init) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let resp;
     try {
-      resp = await fetch(API_BASE_URL + "/heat/vote", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ player_id: playerId, vote }),
-      });
+      resp = await fetch(url, init);
     } catch (err) {
-      console.warn("Vote failed:", err);
-      throw new Error("Could not reach the server. Check your connection and try again.");
+      console.warn("Request failed:", url, err);
+      throw new Error(SERVER_UNREACHABLE_MESSAGE);
     }
-    if (resp.status === 503) {
-      if (attempt === 0) {
-        await sleepMs(VOTE_RETRY_DELAY_MS);
-        continue;
-      }
-      throw new Error("The server is busy right now. Please try your vote again in a moment.");
-    }
-    if (!resp.ok) throw new Error(await readErrorMessage(resp));
-    noteServerDateHeader(resp);
-    return resp.json();
+    if (resp.status !== 503) return resp;
+    if (attempt === 0) await sleepMs(busyRetryDelayMs(resp));
   }
-  throw new Error("The server is busy right now. Please try your vote again in a moment.");
+  throw new Error(SERVER_BUSY_MESSAGE);
+}
+
+// POST /heat/vote. Sent as an explicit vote: true|false so a retry is idempotent.
+async function postVote(playerId, vote) {
+  const resp = await fetchRetryOnBusy(API_BASE_URL + "/heat/vote", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ player_id: playerId, vote }),
+  });
+  if (!resp.ok) throw new Error(await readErrorMessage(resp));
+  noteServerDateHeader(resp);
+  return resp.json();
 }
 
 async function handleVoteClick() {
@@ -301,10 +345,9 @@ async function handleVoteClick() {
   setVoteError("");
   heatFlow.isVoteBusy = true;
   renderVotePanel(heatInfo);
-  const requestId = nextHeatRequestId();
   try {
     const next = await postVote(selfId, !view.hasVoted);
-    applyHeatInfoIfNewest(requestId, next);
+    applyHeatInfoFromAction(next);
   } catch (err) {
     setVoteError(err.message);
   } finally {
@@ -322,6 +365,10 @@ function wireVotePanel() {
     hideNeedSelf();
     activateTab("teams");
     setTeamsTabView("players");
+    // The Accept button is gone: put keyboard / screen-reader focus on the Players
+    // heading instead of letting it fall back to the top of the document.
+    const heading = flowEl("players-heading");
+    if (heading) heading.focus();
   });
 }
 
@@ -389,6 +436,7 @@ if (typeof document !== "undefined") initHeatFlow();
 if (typeof module !== "undefined") {
   module.exports = {
     cooldownRemainingSeconds,
+    busyRetryDelayMs,
     formatCountdown,
     noteHeatForClock,
     noteServerDateHeader,

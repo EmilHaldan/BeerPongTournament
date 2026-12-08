@@ -37,6 +37,12 @@ function setHtmlIfChanged(el, html) {
   return true;
 }
 
+// Same idea for plain text: re-assigning an identical textContent replaces the text
+// node, which a live region would announce again.
+function setTextIfChanged(el, text) {
+  if (el && el.textContent !== text) el.textContent = text;
+}
+
 // Re-apply the expanded/collapsed state of every tile from `expandedMatchups`.
 // The card carries `data-expanded` (drives the CSS); the real <button> inside it
 // carries `aria-expanded`, and the stats panel is only visible when expanded.

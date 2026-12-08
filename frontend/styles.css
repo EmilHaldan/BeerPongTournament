@@ -1701,3 +1701,291 @@ tbody tr:hover {
   text-shadow: 0 0 12px rgba(255, 215, 0, 0.6);
   box-shadow: 0 0 24px rgba(255, 215, 0, 0.35);
 }
+
+/* ── Tournament mode (Fixed Teams / Shuffled Teams) ─────────────────── */
+
+/* body[data-mode] is set from the server's mode. While it is still unknown
+   (first paint) nothing is hidden, so the fixed UI never flashes away. */
+body[data-mode="shuffled"] .fixed-only {
+  display: none !important;
+}
+
+body[data-mode="fixed"] .shuffled-only,
+body[data-mode="unknown"] .shuffled-only {
+  display: none !important;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Visible keyboard focus on the controls added for the mode work. */
+.mode-switch:focus-visible,
+.switch:focus-visible,
+#reshuffle-btn:focus-visible,
+.modal-actions .btn:focus-visible,
+.modal-content input:focus-visible,
+.admin-section .form-group input:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: 2px;
+}
+
+/* Mode switch: [Fixed Teams] (o--) [Shuffled Teams] */
+.mode-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+}
+
+.mode-switch-label {
+  font-size: 1rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  transition: color 0.2s;
+}
+
+.mode-switch-label.active {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.mode-switch {
+  position: relative;
+  width: 3.4rem;
+  height: 1.9rem;
+  flex-shrink: 0;
+  border: 2px solid var(--surface2);
+  border-radius: 999px;
+  background: var(--bg);
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s;
+}
+
+.mode-switch[aria-checked="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.mode-switch:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.mode-switch-thumb {
+  position: absolute;
+  top: 50%;
+  left: 0.2rem;
+  width: 1.2rem;
+  height: 1.2rem;
+  border-radius: 50%;
+  background: var(--text);
+  transform: translateY(-50%);
+  transition: left 0.2s;
+}
+
+.mode-switch[aria-checked="true"] .mode-switch-thumb {
+  left: calc(100% - 1.4rem);
+}
+
+.mode-switch-hint {
+  text-align: center;
+  margin: 0.9rem 0 0;
+}
+
+/* Confirmation modal: warning list + 5 s countdown before Accept appears */
+.mode-warning-list {
+  margin: 0 0 1rem 1.1rem;
+  display: grid;
+  gap: 0.4rem;
+  line-height: 1.4;
+}
+
+.mode-countdown {
+  display: grid;
+  gap: 0.4rem;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.mode-countdown-track {
+  display: block;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.mode-countdown-fill {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--accent);
+}
+
+.mode-countdown-fill.running {
+  animation: mode-countdown-fill 5s linear forwards;
+}
+
+@keyframes mode-countdown-fill {
+  from { width: 0; }
+  to { width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mode-countdown-track {
+    display: none;
+  }
+
+  .mode-switch,
+  .mode-switch-thumb,
+  .mode-switch-label {
+    transition: none;
+  }
+}
+
+/* Inline field validation + hints (Game Settings) */
+.field-hint {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.field-error {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #ff8a80;
+}
+
+.form-group input[aria-invalid="true"] {
+  border-color: var(--error);
+}
+
+.admin-section .form-group {
+  margin-bottom: 0.9rem;
+}
+
+/* Heat Management (shuffled): reshuffle + active toggles */
+.admin-reshuffle {
+  margin-top: 1.25rem;
+  text-align: center;
+}
+
+.admin-reshuffle .btn {
+  width: 100%;
+  max-width: 280px;
+}
+
+.admin-reshuffle .btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.admin-reshuffle .form-hint {
+  margin: 0.6rem 0 0;
+}
+
+.admin-active-players {
+  margin-top: 1.5rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--surface2);
+}
+
+.admin-active-players h4 {
+  font-size: 0.95rem;
+  margin-bottom: 0.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.active-players-list {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0.4rem 1rem;
+  max-height: 22rem;
+  overflow-y: auto;
+}
+
+.active-player-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.25rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+
+.active-player-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 2.6rem;
+  height: 1.5rem;
+  border: 2px solid var(--surface2);
+  border-radius: 999px;
+  background: var(--bg);
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s;
+}
+
+.switch::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0.15rem;
+  width: 0.95rem;
+  height: 0.95rem;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transform: translateY(-50%);
+  transition: left 0.2s, background 0.2s;
+}
+
+.switch:checked {
+  background: var(--success);
+  border-color: var(--success);
+}
+
+.switch:checked::before {
+  left: calc(100% - 1.1rem);
+  background: #fff;
+}
+
+.switch:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .switch,
+  .switch::before {
+    transition: none;
+  }
+}
+
+@media (max-width: 500px) {
+  .mode-switch-label {
+    font-size: 0.9rem;
+  }
+
+  .active-players-list {
+    grid-template-columns: 1fr;
+  }
+}

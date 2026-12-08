@@ -189,7 +189,7 @@ function updateTimerDisplay(timerStartedAt, timerDuration) {
   const timerBlock = document.getElementById("heat-timer-block");
   const timerEl = document.getElementById("heat-timer");
   const timerLabel = timerBlock.querySelector(".heat-number-label");
-  if (!timerStartedAt) {
+  if (!timerStartedAt || !Number.isFinite(timerDuration)) {
     timerBlock.classList.add("hidden");
     if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
     buzzerPlayed = false;
@@ -276,7 +276,10 @@ document.querySelectorAll(".tab").forEach((btn) => {
     } else {
       stopHeatPolling();
     }
-    if (btn.dataset.tab === "admin") loadAdminHeatInfo();
+    if (btn.dataset.tab === "admin") {
+      loadAdminHeatInfo();
+      if (adminToken) loadAdminPlayers();
+    }
     if (btn.dataset.tab === "register") {
       // Refresh the roster cache so dropdowns reflect any CSV uploads, new
       // teams, or deletions that happened since the last visit.
@@ -703,8 +706,8 @@ function renderRegisteredPlayers(players, teams) {
         const rowCls = unassigned ? ' class="player-unassigned"' : '';
         const checked = highlightedPlayer === p.name ? "checked" : "";
         const teamCell = unassigned
-          ? '<td class="player-team-cell muted">Unassigned</td>'
-          : `<td class="player-team-cell" data-team="${escapeHtml(teamName)}">${escapeHtml(teamName)}</td>`;
+          ? '<td class="player-team-cell fixed-only muted">Unassigned</td>'
+          : `<td class="player-team-cell fixed-only" data-team="${escapeHtml(teamName)}">${escapeHtml(teamName)}</td>`;
         return `
     <tr${rowCls}>
       <td>${i + 1}</td>
@@ -835,6 +838,9 @@ function stopBoardPolling() {
 }
 
 function renderHeatInfo(heatInfo) {
+  syncMode(heatInfo);
+  updateReshuffleState(heatInfo);
+
   // Cache matchups for auto-select in Register Score
   currentMatchups = heatInfo.matchups || [];
   currentSittingOut = heatInfo.teams_sitting_out || [];
@@ -930,12 +936,13 @@ function renderHeatInfo(heatInfo) {
   }
 
   // Update timer display
-  updateTimerDisplay(heatInfo.timer_started_at, heatInfo.timer_duration || 480);
+  updateTimerDisplay(heatInfo.timer_started_at, heatInfo.timer_duration);
 
-  // Update rules page heat-minutes placeholder
+  // Update rules page heat-minutes placeholder (only when the server told us)
   const rulesMinutesEl = document.getElementById("rules-heat-minutes");
-  if (rulesMinutesEl) {
-    rulesMinutesEl.textContent = Math.max(1, Math.round((heatInfo.timer_duration || 480) / 60));
+  const heatMinutes = secondsToMinutes(heatInfo.timer_duration);
+  if (rulesMinutesEl && heatMinutes !== null) {
+    rulesMinutesEl.textContent = heatMinutes;
   }
 
   const container = document.getElementById("heat-matchups");
@@ -1074,10 +1081,13 @@ async function loadCurrentHeat() {
     const resp = await fetch(API_BASE_URL + "/heat");
     if (!resp.ok) throw new Error("Failed to load heat");
     const data = await resp.json();
+    syncMode(data);
     document.getElementById("heat").value = data.current_heat;
     currentSittingOut = data.teams_sitting_out || [];
     currentMatchups = data.matchups || [];
-    _syncScoreDropdowns(data.max_cups || 6);
+    if (Number.isInteger(data.max_cups) && data.max_cups > 0) {
+      _syncScoreDropdowns(data.max_cups);
+    }
     const phase = data.phase || "regular";
     if (phase === "semifinals") {
       knockoutActiveTeams = Array.isArray(data.knockout_seeds)
@@ -1110,7 +1120,8 @@ async function loadCurrentHeat() {
 
 document.getElementById("start-next-heat-btn").addEventListener("click", async () => {
   const lastHeatCheckbox = document.getElementById("last-heat-checkbox");
-  const lastHeat = !!(lastHeatCheckbox && lastHeatCheckbox.checked);
+  // The wrap-up checkbox is hidden in shuffled mode; never send a stale value.
+  const lastHeat = !isShuffledMode() && !!(lastHeatCheckbox && lastHeatCheckbox.checked);
   const promptMsg = lastHeat
     ? "Setup the next heat in Wrap-up mode — only teams with the fewest games play. Continue?"
     : "This will setup the next heat (advance heat number and generate new matchups). Continue?";
@@ -1243,25 +1254,33 @@ function updateAdminHeat(heatNum) {
   document.getElementById("admin-heat-number").textContent = heatNum;
 }
 
+function secondsToMinutes(seconds) {
+  if (!Number.isFinite(seconds)) return null;
+  return Math.max(1, Math.round(seconds / 60));
+}
+
+function setSettingInput(id, value) {
+  const input = document.getElementById(id);
+  if (!input) return;
+  input.value = Number.isFinite(value) ? String(value) : "";
+}
+
 async function loadAdminHeatInfo() {
   try {
     const resp = await fetch(API_BASE_URL + "/heat");
     if (!resp.ok) return;
     const data = await resp.json();
+    syncMode(data);
     updateAdminHeat(data.current_heat);
-    const durationInput = document.getElementById("timer-duration");
-    if (durationInput) {
-      const minutes = Math.max(1, Math.round((data.timer_duration || 480) / 60));
-      durationInput.value = String(minutes);
-    }
-    const tablesInput = document.getElementById("tables-count");
-    if (tablesInput) {
-      tablesInput.value = String(data.tables || 8);
-    }
-    const maxCupsInput = document.getElementById("max-cups-count");
-    if (maxCupsInput) {
-      maxCupsInput.value = String(data.max_cups || 6);
-    }
+    // Settings come from the server only — a missing value leaves the field
+    // blank rather than inventing a plausible number.
+    setSettingInput("timer-duration", secondsToMinutes(data.timer_duration));
+    setSettingInput("tables-count", data.tables);
+    setSettingInput("max-cups-count", data.max_cups);
+    setSettingInput("appg-min-games", data.appg_min_games);
+    setSettingInput("vote-threshold-pct", data.vote_threshold_pct);
+    clearSettingErrors();
+    updateReshuffleState(data);
     const freezeCheckbox = document.getElementById("freeze-tournament-checkbox");
     if (freezeCheckbox) {
       freezeCheckbox.checked = !!data.frozen;
@@ -1457,6 +1476,7 @@ async function loadAdminPlayers() {
 }
 
 function renderAdminPlayers(players) {
+  renderActivePlayers(players);
   const tbody = document.getElementById("admin-players-body");
   if (players.length === 0) {
     tbody.innerHTML = '<tr><td colspan="4" class="empty-msg">No players yet</td></tr>';
@@ -1474,9 +1494,9 @@ function renderAdminPlayers(players) {
     <tr>
       <td>${i + 1}</td>
       <td>${escapeHtml(p.name)}</td>
-      <td>${teamCell}</td>
+      <td class="fixed-only">${teamCell}</td>
       <td class="admin-player-actions">
-        <button class="btn-assign" data-player-id="${escapeHtml(p.id)}" data-player-name="${escapeHtml(p.name)}" data-current-team-id="${currentTeamAttr}">Assign Team</button>
+        <button class="btn-assign fixed-only" data-player-id="${escapeHtml(p.id)}" data-player-name="${escapeHtml(p.name)}" data-current-team-id="${currentTeamAttr}">Assign Team</button>
         <button class="btn-delete" onclick="deletePlayer('${p.id}')">&#10005;</button>
       </td>
     </tr>`;
@@ -1494,8 +1514,11 @@ async function deletePlayer(playerId) {
       headers: { "X-Admin-Token": adminToken },
     });
     if (!resp.ok) {
-      const detail = await resp.json().catch(() => ({}));
-      throw new Error(detail.detail || "Server error " + resp.status);
+      // 409: the player has match history and must be disabled instead. Show
+      // the server's message next to the Manage Players list, not in the
+      // page-top banner that can be scrolled out of view.
+      _setWipeFeedback("wipe-players-feedback", await readErrorMessage(resp), "error");
+      return;
     }
     // Deleting a player also strips them from their team's member_ids, so
     // the admin Teams view needs the refresh too.
@@ -1503,7 +1526,7 @@ async function deletePlayer(playerId) {
     loadAdminPlayers();
     loadAdminTeams();
   } catch (err) {
-    showError("Failed to delete player: " + err.message);
+    _setWipeFeedback("wipe-players-feedback", "Failed to delete player: " + err.message, "error");
   }
 }
 
@@ -1582,7 +1605,9 @@ document.getElementById("wipe-players-btn").addEventListener("click", async () =
   }
 });
 
-// ── Admin: Game Settings (timer duration + tables) ─────────────────────
+// ── Admin: Game Settings ───────────────────────────────────────────────
+
+const VOTE_THRESHOLD_MAX_PCT = 100;
 
 function parsePositiveInt(raw) {
   if (raw === null || raw === undefined) return null;
@@ -1610,88 +1635,120 @@ function clearGameSettingsFeedback() {
   if (el) el.classList.add("hidden");
 }
 
+// Per-field inline validation: message under the input, aria-invalid on it.
+function setSettingError(inputId, message) {
+  const input = document.getElementById(inputId);
+  const error = document.getElementById(inputId + "-error");
+  if (!input || !error) return;
+  input.setAttribute("aria-invalid", message ? "true" : "false");
+  error.textContent = message;
+  error.classList.toggle("hidden", !message);
+}
+
+function clearSettingErrors() {
+  SETTING_FIELDS.forEach((f) => setSettingError(f.id, ""));
+}
+
+// Fields in the order they are saved. `shuffledOnly` fields are neither shown
+// nor validated in fixed mode.
+const SETTING_FIELDS = [
+  { id: "timer-duration", label: "Match duration", unit: "a whole number of minutes (1 or more)" },
+  { id: "tables-count", label: "Tables", unit: "a whole number (1 or more)" },
+  { id: "max-cups-count", label: "Max cups", unit: "a whole number (1 or more)" },
+  { id: "appg-min-games", label: "APPG threshold", unit: "a whole number of games (1 or more)", shuffledOnly: true },
+  {
+    id: "vote-threshold-pct",
+    label: "Vote threshold",
+    unit: `a whole percentage from 1 to ${VOTE_THRESHOLD_MAX_PCT}`,
+    shuffledOnly: true,
+    max: VOTE_THRESHOLD_MAX_PCT,
+  },
+];
+
+// Returns {id: number} when every visible field is valid; otherwise marks each
+// bad field inline and returns null.
+function validateGameSettings() {
+  const values = {};
+  let isValid = true;
+  for (const field of SETTING_FIELDS) {
+    if (field.shuffledOnly && !isShuffledMode()) continue;
+    const value = parsePositiveInt(document.getElementById(field.id).value);
+    const isInRange = value !== null && (field.max === undefined || value <= field.max);
+    if (!isInRange) {
+      setSettingError(field.id, `${field.label} must be ${field.unit}.`);
+      isValid = false;
+    } else {
+      setSettingError(field.id, "");
+      values[field.id] = value;
+    }
+  }
+  return isValid ? values : null;
+}
+
+SETTING_FIELDS.forEach((field) => {
+  document.getElementById(field.id).addEventListener("input", () => setSettingError(field.id, ""));
+});
+
+async function postAdminJson(path, body) {
+  const resp = await fetch(API_BASE_URL + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok) throw new Error(await readErrorMessage(resp));
+}
+
 document.getElementById("save-game-settings-btn").addEventListener("click", async () => {
   const btn = document.getElementById("save-game-settings-btn");
-  const minutesRaw = document.getElementById("timer-duration").value;
-  const tablesRaw = document.getElementById("tables-count").value;
-  const maxCupsRaw = document.getElementById("max-cups-count").value;
-
-  const minutes = parsePositiveInt(minutesRaw);
-  const tables = parsePositiveInt(tablesRaw);
-  const maxCups = parsePositiveInt(maxCupsRaw);
-
   clearGameSettingsFeedback();
 
-  if (minutes === null) {
-    setGameSettingsFeedback("Match duration must be a whole number of minutes (1 or more)", "error");
-    return;
-  }
-  if (tables === null) {
-    setGameSettingsFeedback("Tables must be a whole number (1 or more)", "error");
-    return;
-  }
-  if (maxCups === null) {
-    setGameSettingsFeedback("Max cups must be a whole number (1 or more)", "error");
-    return;
+  const values = validateGameSettings();
+  if (values === null) return;
+
+  const steps = [
+    { label: "match duration", path: "/heat/timer-duration", body: { seconds: values["timer-duration"] * 60 } },
+    { label: "tables", path: "/heat/tables", body: { count: values["tables-count"] } },
+    { label: "max cups", path: "/heat/max-cups", body: { count: values["max-cups-count"] } },
+  ];
+  if (isShuffledMode()) {
+    steps.push(
+      { label: "APPG threshold", path: "/heat/appg-min-games", body: { count: values["appg-min-games"] } },
+      { label: "vote threshold", path: "/heat/vote-threshold", body: { pct: values["vote-threshold-pct"] } },
+    );
   }
 
-  const seconds = minutes * 60;
-
+  const saved = [];
   try {
-    const timerResp = await fetch(API_BASE_URL + "/heat/timer-duration", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
-      body: JSON.stringify({ seconds }),
-    });
-    if (!timerResp.ok) {
-      const detail = await timerResp.json().catch(() => ({}));
-      throw new Error(detail.detail || "Server error " + timerResp.status);
+    for (const step of steps) {
+      try {
+        await postAdminJson(step.path, step.body);
+      } catch (err) {
+        const prefix = saved.length > 0 ? `Saved ${saved.join(", ")}, but ` : "";
+        throw new Error(`${prefix}${step.label} failed: ${err.message}`);
+      }
+      saved.push(step.label);
     }
 
-    const tablesResp = await fetch(API_BASE_URL + "/heat/tables", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
-      body: JSON.stringify({ count: tables }),
-    });
-    if (!tablesResp.ok) {
-      const detail = await tablesResp.json().catch(() => ({}));
-      throw new Error(
-        "Timer saved, but tables update failed: " +
-          (detail.detail || "Server error " + tablesResp.status)
-      );
-    }
-
-    const maxCupsResp = await fetch(API_BASE_URL + "/heat/max-cups", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
-      body: JSON.stringify({ count: maxCups }),
-    });
-    if (!maxCupsResp.ok) {
-      const detail = await maxCupsResp.json().catch(() => ({}));
-      throw new Error(
-        "Timer + tables saved, but max cups update failed: " +
-          (detail.detail || "Server error " + maxCupsResp.status)
-      );
-    }
-
-    // Re-run matchmaking for the current heat so the new tables count takes
-    // effect immediately (same behaviour as pressing "Set Heat" to the same
-    // number).
-    const heatResp = await fetch(API_BASE_URL + "/heat");
-    const heatData = heatResp.ok ? await heatResp.json() : null;
-    if (heatData) {
-      await fetch(API_BASE_URL + "/heat/set", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
-        body: JSON.stringify({ heat: heatData.current_heat }),
-      });
+    // Fixed mode: re-run matchmaking for the current heat so the new tables
+    // count takes effect immediately (same as pressing "Set Heat" to the same
+    // number). Shuffled mode has its own explicit "Reshuffle teams" action.
+    if (!isShuffledMode()) {
+      const heatResp = await fetch(API_BASE_URL + "/heat");
+      const heatData = heatResp.ok ? await heatResp.json() : null;
+      if (heatData) {
+        await fetch(API_BASE_URL + "/heat/set", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+          body: JSON.stringify({ heat: heatData.current_heat }),
+        });
+      }
     }
 
     btn.textContent = "Saved!";
     setGameSettingsFeedback("Game settings saved.", "success");
     setTimeout(() => { btn.textContent = "Save Game Settings"; }, 2000);
 
-    // Refresh the Next Heat tab so the new tables count propagates to the
+    // Refresh the Next Heat tab so the new settings propagate to the
     // matchups and sitting-out list without requiring a tab switch.
     loadHeatInfo();
   } catch (err) {
@@ -1915,7 +1972,8 @@ function _clearHighlights() {
 
 // Teams tab: toggle between Players view and Teams view.
 function setTeamsTabView(view) {
-  const target = view === "teams" ? "teams" : "players";
+  // Shuffled mode has no teams view — it is the Players tab only.
+  const target = view === "teams" && !isShuffledMode() ? "teams" : "players";
   document.getElementById("teams-view-teams").classList.toggle("active", target === "teams");
   document.getElementById("teams-view-players").classList.toggle("active", target === "players");
   document.querySelectorAll(".teams-view-btn").forEach(btn => {

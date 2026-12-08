@@ -29,6 +29,7 @@ from beerpong_api.dal import shuffle
 from beerpong_api.dal.matches import list_matches
 from beerpong_api.dal.players import list_players
 from beerpong_api.dal.teams import get_active_team_names
+from beerpong_api.dal.votes import clear_votes
 from beerpong_api.db.models import HeatInfo, HeatMatchup, HeatState, MatchResult, Player
 
 
@@ -341,18 +342,16 @@ def build_shuffled_view(state: HeatState) -> ShuffledView:
     )
 
 
-def advance_shuffled(state: HeatState) -> HeatState:
-    """Move a shuffled tournament to the next heat and persist it.
+def advance_shuffled_state(
+    state: HeatState, players: list[Player], matches: list[MatchResult]
+) -> HeatState:
+    """The state one heat later (pure: nothing is persisted).
 
     The stored forecast is promoted unchanged when none of its inputs moved
     (same active players, tables, lineup and history) and every table of the
     finished heat has a score. Otherwise the next lineup is drawn fresh from
-    the recorded history.
+    the recorded history. The cooldown is cleared and the timer reset.
     """
-    from beerpong_api.dal.heat import _save_heat_state  # pyright: ignore[reportPrivateUsage]
-
-    players = list_players()
-    matches = list_matches()
     heat = state.current_heat
 
     scheduled_tables = {mu.table for mu in state.stored_matchups}
@@ -372,17 +371,25 @@ def advance_shuffled(state: HeatState) -> HeatState:
         schedule = shuffle.generate_lineup(upcoming, players, matches)
         next_matchups, next_sitting = schedule.matchups, schedule.sitting_out
 
-    advanced = state.model_copy(
+    return state.model_copy(
         update={
             "current_heat": heat + 1,
             "stored_matchups": next_matchups,
             "sitting_out": next_sitting,
             "heat_timer_started_at": None,
+            "cooldown_ends_at": None,
             "next_matchups": [],
             "next_sitting_out": [],
             "forecast_key": None,
         }
     )
+
+
+def advance_shuffled(state: HeatState) -> HeatState:
+    """Move a shuffled tournament to the next heat and persist it (admin path)."""
+    from beerpong_api.dal.heat import _save_heat_state  # pyright: ignore[reportPrivateUsage]
+
+    advanced = advance_shuffled_state(state, list_players(), list_matches())
     _save_heat_state(advanced)
     return advanced
 
@@ -417,5 +424,6 @@ def reshuffle_current_heat() -> HeatInfo:
             update={"stored_matchups": schedule.matchups, "sitting_out": schedule.sitting_out}
         )
     )
+    clear_votes()  # the seated players changed, so did who may vote
     refresh_schedule()
     return get_heat_info()

@@ -9,9 +9,9 @@ from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
 
 from beerpong_api.dal.heat import (
     advance_heat,
-    get_heat_info,
     get_mode,
     is_frozen,
+    poll_heat_info,
     reset_tournament,
     set_appg_min_games,
     set_frozen,
@@ -23,6 +23,12 @@ from beerpong_api.dal.heat import (
     start_heat_timer,
     start_knockout,
     switch_mode,
+)
+from beerpong_api.dal.heat_flow import (
+    UnknownPlayerError,
+    VotingError,
+    cast_vote,
+    on_score_removed,
 )
 from beerpong_api.dal.heat_schedule import (
     ReshuffleBlockedError,
@@ -58,6 +64,7 @@ from beerpong_api.dal.teams import (
 from beerpong_api.db.models import (
     AppgMinGamesUpdate,
     HeatInfo,
+    HeatVote,
     ImportSummary,
     LeaderboardEntry,
     MatchCreate,
@@ -133,6 +140,7 @@ def remove_match(
     if not delete_match(match_id):
         raise HTTPException(status_code=404, detail="Match not found")
     refresh_schedule()  # the recorded history is a forecast input
+    on_score_removed()  # a heat that is no longer fully scored stops cooling down
     return {"status": "deleted", "id": match_id}
 
 
@@ -513,9 +521,11 @@ def admin_wipe_players(
 def get_heat() -> HeatInfo:
     """Return the current heat number and generated matchups.
 
-    Matchups are determined by pairing teams with similar total scores.
+    Matchups are determined by pairing teams with similar total scores. In shuffled
+    mode a poll after the finished heat's cooldown has passed advances the heat (once,
+    however many clients poll at the same time); every other read is side-effect free.
     """
-    return get_heat_info()
+    return poll_heat_info()
 
 
 @router.post("/heat/start-next", response_model=HeatInfo, status_code=200)
@@ -571,6 +581,23 @@ def set_heat_value(
     if heat_number is None or heat_number < 1:
         raise HTTPException(status_code=400, detail="Heat must be a positive integer")
     return set_heat(heat_number)
+
+
+@router.post("/heat/vote", response_model=HeatInfo, status_code=200)
+def vote_to_start_heat(payload: HeatVote) -> HeatInfo:
+    """Cast (``vote: true``) or withdraw (``vote: false``) a vote to start the heat (public).
+
+    Shuffled mode only. 400: not shuffled mode, the player is not in the current heat, or
+    the heat is cooling down. 404: unknown player. The vote that reaches
+    ``votes_required`` starts the heat timer like ``POST /heat/start-timer``; votes
+    after that are ignored.
+    """
+    try:
+        return cast_vote(payload.player_id, payload.vote)
+    except UnknownPlayerError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VotingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/heat/start-timer", response_model=HeatInfo, status_code=200)

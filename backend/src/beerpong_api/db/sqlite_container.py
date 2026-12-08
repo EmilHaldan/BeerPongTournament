@@ -8,10 +8,17 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
 _DEFAULT_DB_PATH = Path("beerpong_local.db")
+
+# FastAPI runs the sync endpoints on a thread pool and every container shares one
+# connection (check_same_thread=False). sqlite3 connections are not safe for overlapping
+# use, so concurrent polls failed with "bad parameter or other API misuse". One lock
+# serialises every statement; the local SQLite fallback never needs more than that.
+_CONN_LOCK = threading.RLock()
 
 
 class SqliteContainer:
@@ -41,11 +48,12 @@ class SqliteContainer:
         doc_id = str(body.get("id", ""))
         tournament_id = str(body.get("tournamentId", "default"))
         data = json.dumps(body)
-        self._conn.execute(
-            f"INSERT OR REPLACE INTO {self._table} (id, tournament_id, data) VALUES (?, ?, ?)",
-            (doc_id, tournament_id, data),
-        )
-        self._conn.commit()
+        with _CONN_LOCK:
+            self._conn.execute(
+                f"INSERT OR REPLACE INTO {self._table} (id, tournament_id, data) VALUES (?, ?, ?)",
+                (doc_id, tournament_id, data),
+            )
+            self._conn.commit()
         return dict(body)
 
     def query_items(
@@ -56,10 +64,11 @@ class SqliteContainer:
         enable_cross_partition_query: bool = False,
         **kwargs: object,
     ) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
-            f"SELECT data FROM {self._table} WHERE tournament_id = ? ORDER BY id",
-            ("default",),
-        ).fetchall()
+        with _CONN_LOCK:
+            rows = self._conn.execute(
+                f"SELECT data FROM {self._table} WHERE tournament_id = ? ORDER BY id",
+                ("default",),
+            ).fetchall()
 
         docs: list[dict[str, Any]] = [json.loads(row[0]) for row in rows]
 
@@ -89,8 +98,9 @@ class SqliteContainer:
         self, item: str | dict[str, object], partition_key: str | object, **kwargs: object
     ) -> None:
         item_id = item if isinstance(item, str) else str(item.get("id", ""))
-        self._conn.execute(f"DELETE FROM {self._table} WHERE id = ?", (item_id,))
-        self._conn.commit()
+        with _CONN_LOCK:
+            self._conn.execute(f"DELETE FROM {self._table} WHERE id = ?", (item_id,))
+            self._conn.commit()
 
 
 def create_sqlite_containers(

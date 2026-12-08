@@ -111,6 +111,46 @@ def test_get_heat_shuffled_fills_min_of_tables_and_full_tables() -> None:
     assert data["teams_sitting_out"] == []
 
 
+def test_get_heat_shuffled_player_added_after_the_lineup_is_listed_as_sitting_out() -> None:
+    first_ids = _add_players(5, prefix="A")
+    assert len(_heat()["matchups"]) == 1  # the lineup is drawn and stored here
+    late_ids = _add_players(3, prefix="L")
+
+    data = _heat()
+
+    assert set(data["sitting_out_player_ids"]) | _playing_ids(data["matchups"]) == (
+        set(first_ids) | set(late_ids)
+    )
+    assert set(late_ids) <= set(data["sitting_out_player_ids"])
+    assert len(data["teams_sitting_out"]) == 4
+
+
+def test_get_heat_shuffled_inactive_late_player_is_not_listed_as_sitting_out() -> None:
+    _add_players(5, prefix="A")
+    assert len(_heat()["matchups"]) == 1
+    late = _add_players(1, prefix="L")[0]
+    client.post(f"/players/{late}/active", json={"active": False}, headers=ADMIN)
+
+    data = _heat()
+
+    assert late not in data["sitting_out_player_ids"]
+
+
+def test_get_heat_shuffled_player_reenabled_after_the_draw_is_listed_as_sitting_out() -> None:
+    _add_players(5, prefix="A")
+    away = _add_players(1, prefix="L")[0]
+    client.post(f"/players/{away}/active", json={"active": False}, headers=ADMIN)
+    first = _heat()  # the lineup is drawn without the disabled player
+    assert away not in first["sitting_out_player_ids"]
+    client.post(f"/players/{away}/active", json={"active": True}, headers=ADMIN)
+
+    data = _heat()
+
+    assert away not in _playing_ids(data["matchups"])
+    assert away in data["sitting_out_player_ids"]
+    assert _lineup_signature(data["matchups"]) == _lineup_signature(first["matchups"])
+
+
 def test_get_heat_shuffled_leftover_players_sit_out_with_names_and_ids() -> None:
     ids = _add_players(6)
     _set_tables(2)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -168,6 +170,65 @@ def test_advance_is_rejected_when_a_semifinal_is_deleted_before_the_write(
     assert resp.status_code == 400
     assert resp.json()["detail"] == CHANGED_MESSAGE
     assert _get_heat_state().phase == "semifinals"
+
+
+def test_advance_is_rejected_as_already_moved_on_when_another_admin_advanced_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ranked_players(tables=1)
+    sf1 = _start()["matchups"][0]
+    _score_ok(sf1)
+    real_list = knockout.list_matches
+    calls: list[int] = []
+
+    def list_then_advance(*args: Any, **kwargs: Any) -> list[MatchResult]:
+        result = real_list(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:  # a second admin advances the bracket after this one read the results
+            assert _advance().status_code == 200
+        return result
+
+    monkeypatch.setattr(knockout, "list_matches", list_then_advance)
+    heat_before = _get_heat_state().current_heat
+
+    resp = _advance()
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == knockout.ALREADY_MOVED_ON_MESSAGE
+    assert _get_heat_state().current_heat == heat_before + 1
+
+
+def test_state_changed_messages_keep_the_wording_the_frontend_matches_on() -> None:
+    assert knockout.CHANGED_MESSAGE == (
+        "The standings or results changed while this was being applied. Reload and retry."
+    )
+    assert knockout.ALREADY_MOVED_ON_MESSAGE == "The bracket has already moved on. Reload the page."
+
+
+def test_frontend_state_changed_pattern_matches_both_backend_messages() -> None:
+    source = (Path(__file__).parents[2] / "frontend" / "heatflow.js").read_text(encoding="utf-8")
+    found = re.search(r"STATE_CHANGED_PATTERN\s*=\s*/(?P<body>.+)/(?P<flags>[a-z]*);", source)
+    assert found is not None, "STATE_CHANGED_PATTERN not found in frontend/heatflow.js"
+    assert found["flags"] == "i"
+    pattern = re.compile(found["body"], re.IGNORECASE)
+
+    assert pattern.search(knockout.CHANGED_MESSAGE)
+    assert pattern.search(knockout.ALREADY_MOVED_ON_MESSAGE)
+    assert not pattern.search(knockout.ALREADY_STARTED_MESSAGE)
+
+
+def test_knockout_heat_does_not_list_unseated_active_players_as_sitting_out() -> None:
+    ids = _ranked_players(tables=2)  # Eli and Fay are active but have no knockout seat
+
+    data = _start()
+
+    seated = {
+        pid for mu in data["matchups"] for pid in mu["team1_player_ids"] + mu["team2_player_ids"]
+    }
+    assert {ids["Eli"], ids["Fay"]}.isdisjoint(seated)
+    assert data["teams_sitting_out"] == []
+    assert data["sitting_out_player_ids"] == []
+    assert _heat()["sitting_out_player_ids"] == []
 
 
 # ── Votes at bracket transitions ─────────────────────────────────────

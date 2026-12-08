@@ -309,6 +309,23 @@ def _slot_match(mu: HeatMatchup, heat_matches: list[MatchResult]) -> MatchResult
     )
 
 
+def _sitting_out_ids(state: HeatState, players: list[Player]) -> list[str]:
+    """Who is not seated in the current regular heat.
+
+    The stored list is written when the lineup is drawn; an active player who joined
+    (or was re-enabled) afterwards is not seated either, so they are listed as sitting out
+    until the next heat. Knockout heats keep the stored (empty) list.
+    """
+    stored = list(state.sitting_out)
+    if state.phase != "regular":
+        return stored
+    seated = {
+        pid for mu in state.stored_matchups for pid in (*mu.team1_player_ids, *mu.team2_player_ids)
+    }
+    known = seated | set(stored)
+    return stored + [p.id for p in players if p.active and p.id not in known]
+
+
 def build_shuffled_view(state: HeatState) -> ShuffledView:
     """Resolve the shuffled heat for display: stored lineup, scores overlaid, forecast.
 
@@ -337,13 +354,14 @@ def build_shuffled_view(state: HeatState) -> ShuffledView:
     pending = [
         name for mu in matchups if not mu.recorded for name in (mu.team1_name, mu.team2_name)
     ]
+    sitting_ids = _sitting_out_ids(state, players)
     return ShuffledView(
         state=state,
         matchups=matchups,
         teams_recorded=sorted(recorded),
         teams_not_recorded=sorted(pending),
-        sitting_out=shuffle.display_names(state.sitting_out, players),
-        sitting_out_player_ids=list(state.sitting_out),
+        sitting_out=shuffle.display_names(sitting_ids, players),
+        sitting_out_player_ids=sitting_ids,
         next_sitting_out=shuffle.display_names(state.next_sitting_out, players),
         next_sitting_out_player_ids=list(state.next_sitting_out),
         players=players,

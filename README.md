@@ -43,6 +43,7 @@ The Team/Player relationship is dual-written: every DAL mutation that changes a 
 - **Rules** - beer-pong rules (setup, gameplay, re-racks, island, fouls, tournament format, knockout). Mode-aware: Fixed Teams keeps the team wording and the admin-driven breaks; Shuffled Teams describes shuffled teams, sitting out, APPG ranking, the vote-to-start break and a short 1v1 knockout section
 - **Admin** - PIN-gated panel for:
   - **Tournament Mode** - a Fixed Teams / Shuffled Teams switch. Pressing it opens a confirmation modal (matches and heat progress are wiped, settings reset to the target mode's defaults); Accept appears after a 5-second countdown and the admin PIN must be entered again before the switch is sent. Other devices pick the new mode up through polling. Shuffled mode hides Create Team, Manage Teams, Assign Team and the wrap-up checkbox.
+  - **Start Knockout** and **Setup Next Heat** answer a 400 "changed while this was being applied" (a score or another admin action landed at the same moment) by refreshing the page and asking for a retry
   - Shuffled mode only: **Start Knockout** shows the server's reason when the knockout cannot start (fewer than 4 players with an APPG) and its warning, if any, when game counts differ (also repeated in the confirmation); the bracket then runs as 1v1 heats and the same Vote to start applies
   - Shuffled mode only: **Reshuffle teams** (disabled once any score is registered for the heat) and per-player active/inactive toggles in Heat Management
   - **Team Roster Upload** - upload a CSV on tournament day to replace the roster. Two-step dry-run preview -> Confirm flow. On confirm, wipes teams + players + matches + heat state, then recreates from the CSV. 256 KiB cap. All-or-nothing validation (malformed file -> 400 with per-row errors, upload aborted).
@@ -74,14 +75,14 @@ The `state` Cosmos container persists the current heat, stored matchups, timer s
 cd backend
 just install        # uv sync
 just run            # uvicorn on :8000 (auto-reload)
-just test           # pytest (64 tests)
+just test           # pytest (430 tests)
 just typecheck      # basedpyright (standard mode, not strict)
 just lint           # ruff
 just check          # lint + typecheck + test
 just fmt            # ruff format
 ```
 
-Copy `.env_example` to `.env` and fill in Cosmos DB values for production-like testing. If you leave them empty, the API auto-falls-back to a local SQLite file (`beerpong_local.db`) via the `SqliteContainer` drop-in - works identically to Cosmos for all API operations.
+Copy `.env_example` to `.env` and fill in Cosmos DB values for production-like testing. If you leave them empty, the API auto-falls-back to a local SQLite file (`beerpong_local.db`) via the `SqliteContainer` drop-in - works identically to Cosmos for all API operations (its statements run behind one lock, because the API's thread pool shares a single connection).
 
 ### Frontend
 
@@ -167,6 +168,7 @@ All admin-protected endpoints require an `X-Admin-Token` header matching the `AD
 | POST | `/players` | Create a player (admin). New players are Unassigned (`team_id = null`) |
 | DELETE | `/players/{player_id}` | Delete a player (admin). Detaches from their team first (removes the id from the team's `member_ids`) |
 | POST | `/players/{player_id}/team` | Move a player to a team (admin). Body: `{team_id: str \| null}`. `null` unassigns |
+| POST | `/players/{player_id}/active` | Enable or disable a player (admin). Body: `{active: bool}`. Inactive players stay in the history and the scoreboard (greyed) but are never scheduled. An active player who joins or is re-enabled after the current heat was drawn is listed under "sitting out" for the current heat and joins the usual fewest-games-first rule for the next one |
 
 ### Admin roster upload
 
@@ -179,18 +181,22 @@ All admin-protected endpoints require an `X-Admin-Token` header matching the `AD
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/heat` | Current heat info (number, matchups, timer, tables). Shuffled mode also returns `cooldown_ends_at`, `votes` and `votes_required`, the knockout start gate (`knockout_allowed`, `knockout_blocked_reason`, `knockout_warning`), the seeded players (`knockout_seeds` names, `knockout_seed_player_ids`) and the `champion` / `champion_player_id` once the phase is `complete`, the bracket labels `knockout_round` (the current heat's round: `sf1`, `sf2`, `sf` for both semi-finals in one shared heat with two or more tables, `final`; `final` stays through `complete`; null in the regular phase and in fixed mode) and `next_knockout_round` (what `next_matchups` holds during a bracket: `sf2` while it waits for its own heat on one table, else null; in the regular phase `next_matchups` is the forecast), and a poll after the finished heat's cooldown has passed advances the heat (once, however many clients poll, and only while the heat is still fully scored: deleting or resetting a score cancels the cooldown). A poll also starts a cooldown that a finished heat is missing (except on a heat an admin chose with `POST /heat/set`) and drops one whose scores are gone |
+| POST | `/heat/reshuffle` | Redraw every table of the current shuffled heat (admin). 400 outside shuffled mode; 409 once any score is recorded for the heat; 503 (retry) if the write kept losing a concurrent write. Clears the votes (the seated players changed) |
 | POST | `/heat/vote` | Vote to start the current heat (public, shuffled mode only). Body: `{player_id: str, vote: bool}`; `vote: false` withdraws. 400 if not shuffled mode, the player is not in the current heat, the tournament is `complete`, or the heat is cooling down; 404 for an unknown player. Reaching `votes_required` starts the heat timer; later votes are ignored. 503 (retry) if the timer write kept losing a concurrent write; the vote itself is kept |
 | POST | `/heat/start-next` | Advance to the next heat (admin). In a knockout it advances the bracket (SF1 -> SF2 -> Final on one table, both SFs -> Final on two or more); 400 until the current heat's games are recorded. 503 (retry) if the state write kept losing a concurrent write |
 | POST | `/heat/set` | Set the heat to a specific value (admin). Setting a heat out of a knockout phase rolls the tournament back to the regular phase (knockout matches are deleted, the freeze is released). 503 (retry) if the state write kept losing a concurrent write |
 | POST | `/heat/start-timer` | Start the heat countdown timer (admin). 503 (retry) if the write kept losing a concurrent write |
 | POST | `/heat/timer-duration` | Update match duration in seconds (admin) |
 | POST | `/heat/tables` | Update the number of tables (admin) |
+| POST | `/heat/appg-min-games` | Games a player needs before an APPG is shown (admin, shuffled mode). Body: `{count: int >= 1}` |
+| POST | `/heat/vote-threshold` | Share of the seated players that must vote to start a heat (admin, shuffled mode). Body: `{pct: 1-100}` |
 
 ### Admin
 
 | Method | Endpoint | Description |
 |---|---|---|
 | POST | `/admin/start-knockout` | Start the knockout (admin). Fixed mode: top-4 teams, every team must have played the same number of matches. Shuffled mode: 1v1 among the top 4 active players with an APPG (ranking order; SF1 = seed 1 vs 4, SF2 = seed 2 vs 3, single games, then a single Final). 400 with the reason when fewer than 4 players qualify or the knockout already started; unequal game counts only show a `knockout_warning`. With one table the semi-finals are two heats in sequence, with two or more tables they share one heat. Bracket heats are numbered above every recorded match's heat, so regular matches left at later heat numbers (after a `POST /heat/set` rewind) never clash with the bracket. A score recorded while the start is being applied makes it 400 (reload and retry); 503 (retry) if the state write kept losing a concurrent write. Recording the Final freezes the tournament and sets `champion` |
+| POST | `/admin/mode` | Switch between `fixed` and `shuffled` mode (admin). Wipes every match and all heat state, keeps players and fixed teams, resets ALL settings to the target mode's defaults (Shuffled: 1 table, 10 min, 6 cups, APPG 3, vote 50 %; Fixed: 3 tables). Unknown mode -> 400 |
 | POST | `/admin/verify` | Verify the admin token without doing anything |
 | POST | `/admin/reset` | Delete all matches (admin) |
 

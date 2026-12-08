@@ -49,7 +49,10 @@ KNOCKOUT_PLAYERS = 4
 SEMIFINAL_TABLES = 2
 
 ALREADY_STARTED_MESSAGE = "Knockout has already started"
+# The frontend (heatflow.js STATE_CHANGED_PATTERN) recognises these two messages by wording;
+# tests/test_shuffled_knockout_edges.py pins them, so reword both sides together.
 CHANGED_MESSAGE = "The standings or results changed while this was being applied. Reload and retry."
+ALREADY_MOVED_ON_MESSAGE = "The bracket has already moved on. Reload the page."
 
 
 @dataclass(frozen=True)
@@ -337,7 +340,7 @@ def advance_shuffled_knockout(state: HeatState) -> None:
     if not applied:
         if latest.phase == state.phase and latest.current_heat == state.current_heat:
             raise ValueError(CHANGED_MESSAGE)
-        raise ValueError("The bracket has already moved on. Reload the page.")
+        raise ValueError(ALREADY_MOVED_ON_MESSAGE)
     # Votes cast for the new heat in the write-to-clear gap are valid; only older ones go.
     clear_votes(before_heat=state.current_heat + 1)
 

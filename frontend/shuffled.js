@@ -37,6 +37,12 @@ function setHtmlIfChanged(el, html) {
   return true;
 }
 
+// Same idea for plain text: re-assigning an identical textContent replaces the text
+// node, which a live region would announce again.
+function setTextIfChanged(el, text) {
+  if (el && el.textContent !== text) el.textContent = text;
+}
+
 // Re-apply the expanded/collapsed state of every tile from `expandedMatchups`.
 // The card carries `data-expanded` (drives the CSS); the real <button> inside it
 // carries `aria-expanded`, and the stats panel is only visible when expanded.
@@ -247,7 +253,7 @@ function statsNoteHtml() {
   return "";
 }
 
-function shuffledTileHtml(matchup, index, heatNumber) {
+function shuffledTileHtml(matchup, index, heatNumber, slotLabel) {
   const table = tableOf(matchup, index);
   const left = resolveTeamPlayers(matchup.team1_name, matchup.team1_player_ids);
   const right = resolveTeamPlayers(matchup.team2_name, matchup.team2_player_ids);
@@ -272,7 +278,7 @@ function shuffledTileHtml(matchup, index, heatNumber) {
         </span>`;
   const controls = panelId("tile", index);
   const safeKey = escapeHtml(key);
-  return `
+  const card = `
     <div class="matchup-card shuffled-tile ${recordedClass} ${winnerClass}"
       data-expanded="false" data-matchup-key="${safeKey}">
       <button type="button" class="matchup-toggle tile-main" aria-expanded="false"
@@ -290,6 +296,12 @@ function shuffledTileHtml(matchup, index, heatNumber) {
           <div class="tile-stats-col">${right.map(playerStatCardHtml).join("")}</div>
         </div>
       </div>
+    </div>`;
+  if (!slotLabel) return card;
+  const stage = slotLabel === "Final" ? "is-final" : "is-semi";
+  return `
+    <div class="bracket-slot ${stage}">
+      <h3 class="bracket-label">${escapeHtml(slotLabel)}</h3>${card}
     </div>`;
 }
 
@@ -320,13 +332,16 @@ function renderShuffledHeat(heatInfo) {
     renderShuffledSittingOut(heatInfo);
     return;
   }
+  const isKnockout = isKnockoutPhase(heatInfo);
   const tiles = matchups
-    .map((m, idx) => shuffledTileHtml(m, idx, heatInfo.current_heat))
+    .map((m, idx) =>
+      shuffledTileHtml(m, idx, heatInfo.current_heat, isKnockout ? knockoutSlotLabel(heatInfo, m) : null),
+    )
     .join("");
   const scored = matchups.filter((m) => m.recorded).length;
   const summary = `
     <div class="heat-summary">
-      <span>${scored} / ${matchups.length} tables scored</span>
+      <span>${scored} / ${matchups.length} ${isKnockout ? "games" : "tables"} scored</span>
     </div>`;
   commitHeatHtml(container, tiles + summary);
   renderShuffledSittingOut(heatInfo);
@@ -347,6 +362,7 @@ function rerenderShuffledHeat() {
   if (!info || info.mode !== MODE_SHUFFLED || !isShuffledMode()) return;
   renderShuffledHeat(info);
   renderNextHeat(info);
+  renderVotePanel(info);
   applyTeamHighlight();
 }
 
@@ -369,19 +385,29 @@ function renderNextHeat(heatInfo) {
   if (!section || !list || !sittingEl) return;
 
   const next = heatInfo.next_matchups || [];
-  // Knockout phases carry no forecast.
-  if ((heatInfo.phase || "regular") !== "regular" || next.length === 0) {
+  const isKnockout = isKnockoutPhase(heatInfo);
+  // Fixed-mode knockout phases carry no forecast; the shuffled bracket announces
+  // the semi-final still waiting for a table.
+  const isFixedKnockout = (heatInfo.phase || "regular") !== "regular" && !isKnockout;
+  if (isFixedKnockout || next.length === 0) {
     section.classList.add("hidden");
     setHtmlIfChanged(list, "");
     return;
   }
   section.classList.remove("hidden");
+  setTextIfChanged(document.getElementById("heat-next-title"), isKnockout ? upNextTitle(heatInfo) : "Next heat");
+  document.getElementById("heat-next-flag").classList.toggle("hidden", isKnockout);
+  section.classList.toggle("is-bracket", isKnockout);
   const isShuffled = heatInfo.mode === MODE_SHUFFLED;
   const items = next
     .map(
       (m, idx) => `
       <li class="next-tile">
-        <span class="next-table">Table ${tableOf(m, idx)}</span>
+        <span class="next-table">${
+          isKnockout
+            ? escapeHtml(knockoutSlotLabel(heatInfo, m, heatInfo.next_knockout_round ?? null) || "Next")
+            : `Table ${tableOf(m, idx)}`
+        }</span>
         <span class="next-teams">${nextTeamHtml(m.team1_name, m.team1_player_ids, isShuffled)}
           <span class="next-vs">vs</span>
           ${nextTeamHtml(m.team2_name, m.team2_player_ids, isShuffled)}</span>
@@ -640,5 +666,7 @@ function updateSelfHint() {
   if (!el) return;
   el.textContent = highlightedPlayer
     ? `You are ${highlightedPlayer}. Your name is highlighted across the app; untick it to clear.`
-    : "Tick your name to highlight it across the app.";
+    : isShuffledMode()
+      ? "Tick your name to highlight it across the app and to vote to start your heat."
+      : "Tick your name to highlight it across the app.";
 }

@@ -255,47 +255,54 @@ function updateTimerDisplay(timerStartedAt, timerDuration) {
   timerInterval = setInterval(tick, 100);
 }
 
-// Tab switching
-document.querySelectorAll(".tab").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".tab-content").forEach((s) => s.classList.remove("active"));
-    btn.classList.add("active");
-    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
-
-    // Auto-refresh when switching tabs
-    if (btn.dataset.tab === "scoreboard") startBoardPolling();
-    else stopBoardPolling();
-    if (btn.dataset.tab === "matches") loadMatches();
-    if (btn.dataset.tab === "teams") {
-      loadTeamsAndPlayers();
-      setTeamsTabView(highlightedPlayer ? "teams" : "players");
-    }
-    if (btn.dataset.tab === "nextheat" || btn.dataset.tab === "admin") {
-      startHeatPolling();
-      // Populate matches cache so matchup tile expansion can compute cup stats
-      // without waiting for a tab switch.
-      loadMatches();
-    } else {
-      stopHeatPolling();
-    }
-    if (btn.dataset.tab === "admin") {
-      loadAdminHeatInfo();
-      if (adminToken) loadAdminPlayers();
-    }
-    if (btn.dataset.tab === "register") {
-      // Refresh the roster cache so dropdowns reflect any CSV uploads, new
-      // teams, or deletions that happened since the last visit.
-      loadTeamsAndPlayers();
-      loadCurrentHeat();
-      // Reset cups hit dropdowns to 0
-      document.getElementById("team1_score").value = "0";
-      document.getElementById("team2_score").value = "0";
-      startRegisterPolling();
-    } else {
-      stopRegisterPolling();
-    }
+// Tab switching. The header nav and the mobile bottom nav both carry every tab,
+// so a tab is activated by name (not by the button that was clicked): both copies
+// light up, and code can switch tabs without a click.
+function activateTab(tab) {
+  document.querySelectorAll(".tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === tab);
   });
+  document.querySelectorAll(".tab-content").forEach((s) => s.classList.remove("active"));
+  document.getElementById("tab-" + tab).classList.add("active");
+
+  // The cooldown countdown is only painted while the Heat tab is showing.
+  if (tab !== "nextheat") stopCooldownTicker();
+  // Auto-refresh when switching tabs
+  if (tab === "scoreboard") startBoardPolling();
+  else stopBoardPolling();
+  if (tab === "matches") loadMatches();
+  if (tab === "teams") {
+    loadTeamsAndPlayers();
+    setTeamsTabView(highlightedPlayer ? "teams" : "players");
+  }
+  if (tab === "nextheat" || tab === "admin") {
+    startHeatPolling();
+    // Populate matches cache so matchup tile expansion can compute cup stats
+    // without waiting for a tab switch.
+    loadMatches();
+  } else {
+    stopHeatPolling();
+  }
+  if (tab === "admin") {
+    loadAdminHeatInfo();
+    if (adminToken) loadAdminPlayers();
+  }
+  if (tab === "register") {
+    // Refresh the roster cache so dropdowns reflect any CSV uploads, new
+    // teams, or deletions that happened since the last visit.
+    loadTeamsAndPlayers();
+    loadCurrentHeat();
+    // Reset cups hit dropdowns to 0
+    document.getElementById("team1_score").value = "0";
+    document.getElementById("team2_score").value = "0";
+    startRegisterPolling();
+  } else {
+    stopRegisterPolling();
+  }
+}
+
+document.querySelectorAll(".tab").forEach((btn) => {
+  btn.addEventListener("click", () => activateTab(btn.dataset.tab));
 });
 
 function startRegisterPolling() {
@@ -842,16 +849,41 @@ document.getElementById("team2_name").addEventListener("change", () => {
 
 // ── Heat ─────────────────────────────────────────────────────────────────
 
+// Heat responses can overtake each other (a slow poll answering after a vote that
+// was sent later). Every request takes a number when it is sent; a response is only
+// rendered if nothing sent later has been rendered already.
+let heatRequestCounter = 0;
+let heatRenderedRequest = 0;
+
+function nextHeatRequestId() {
+  heatRequestCounter += 1;
+  return heatRequestCounter;
+}
+
+function applyHeatInfoIfNewest(requestId, heatInfo) {
+  if (requestId < heatRenderedRequest) return false;
+  heatRenderedRequest = requestId;
+  renderHeatInfo(heatInfo);
+  return true;
+}
+
+// For the response of a POST (vote, admin action, mode switch). It is numbered when it
+// arrives, so it is newer than every poll that was sent before it and still loses to
+// nothing; a poll that was in flight and lands afterwards is dropped instead of briefly
+// rendering older state over it.
+function applyHeatInfoFromAction(heatInfo) {
+  return applyHeatInfoIfNewest(nextHeatRequestId(), heatInfo);
+}
+
 async function loadHeatInfo() {
+  const requestId = nextHeatRequestId();
   try {
     const resp = await fetch(API_BASE_URL + "/heat");
     if (!resp.ok) throw new Error("Failed to load heat info");
+    noteServerDateHeader(resp);
     const data = await resp.json();
 
-    // Detect when a timer just started (track for state change)
-    lastTimerStartedAt = data.timer_started_at || null;
-
-    renderHeatInfo(data);
+    applyHeatInfoIfNewest(requestId, data);
   } catch (err) {
     showNeutralLabels();
     showError("Could not load heat info: " + err.message);
@@ -894,6 +926,8 @@ function stopBoardPolling() {
 }
 
 function renderHeatInfo(heatInfo) {
+  lastTimerStartedAt = heatInfo.timer_started_at || null;
+  noteHeatForClock(heatInfo);
   syncMode(heatInfo);
   updateReshuffleState(heatInfo);
 
@@ -936,13 +970,16 @@ function renderHeatInfo(heatInfo) {
       (heatInfo.matchups || []).length === 1 &&
       heatInfo.matchups[0].recorded &&
       heatInfo.matchups[0].winner;
-    if (finalsRecorded) {
-      const champ = heatInfo.matchups[0].winner;
-      bannerEl.textContent = `🏆 Champions: ${champ}`;
-      bannerEl.classList.remove("hidden");
+    // Shuffled knockout is 1v1: the server names the single champion.
+    const shuffledChampion = isKnockoutPhase(heatInfo) ? championText(heatInfo) : null;
+    // A persistent role="status" region: only its text changes, so it is announced
+    // once when the champion appears (and not again on every poll).
+    if (shuffledChampion) {
+      setTextIfChanged(bannerEl, shuffledChampion);
+    } else if (finalsRecorded && !isKnockoutPhase(heatInfo)) {
+      setTextIfChanged(bannerEl, `🏆 Champions: ${heatInfo.matchups[0].winner}`);
     } else {
-      bannerEl.textContent = "";
-      bannerEl.classList.add("hidden");
+      setTextIfChanged(bannerEl, "");
     }
   }
 
@@ -991,8 +1028,11 @@ function renderHeatInfo(heatInfo) {
     setupNextBtn.disabled = notRecorded.length > 0 || outsideRegular;
   }
 
-  // Update timer display
-  updateTimerDisplay(heatInfo.timer_started_at, heatInfo.timer_duration);
+  // Update timer display. Once every table is scored (Shuffled cooldown) the heat is
+  // over: drop the "Time remaining" clock (no ticking, no buzzer) so it never runs
+  // beside "Next heat in mm:ss".
+  const isCooldown = heatInfo.mode === MODE_SHUFFLED && !!heatInfo.cooldown_ends_at;
+  updateTimerDisplay(isCooldown ? null : heatInfo.timer_started_at, heatInfo.timer_duration);
 
   // Update rules page heat-minutes placeholder (only when the server told us)
   const rulesMinutesEl = document.getElementById("rules-heat-minutes");
@@ -1007,6 +1047,9 @@ function renderHeatInfo(heatInfo) {
     renderFixedHeat(heatInfo);
   }
   renderNextHeat(heatInfo);
+  renderCooldown(heatInfo);
+  renderVotePanel(heatInfo);
+  renderKnockoutHints(heatInfo);
 
   applyTeamHighlight();
 }
@@ -1220,7 +1263,7 @@ document.getElementById("start-next-heat-btn").addEventListener("click", async (
       throw new Error(detail.detail || "Server error " + resp.status);
     }
     const data = await resp.json();
-    renderHeatInfo(data);
+    applyHeatInfoFromAction(data);
     updateAdminHeat(data.current_heat);
     // Wrap-up checkbox stays in its current state — user explicitly decides
     // when to flip it off. renderHeatInfo will auto-uncheck it once the
@@ -1237,7 +1280,7 @@ document.getElementById("start-heat-timer-btn").addEventListener("click", async 
   getAudioCtx();
 
   try {
-    const resp = await fetch(API_BASE_URL + "/heat/start-timer", {
+    const resp = await fetchRetryOnBusy(API_BASE_URL + "/heat/start-timer", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
     });
@@ -1246,7 +1289,7 @@ document.getElementById("start-heat-timer-btn").addEventListener("click", async 
       throw new Error(detail.detail || "Server error " + resp.status);
     }
     const data = await resp.json();
-    renderHeatInfo(data);
+    applyHeatInfoFromAction(data);
     updateAdminHeat(data.current_heat);
   } catch (err) {
     showError("Could not start heat timer: " + err.message);
@@ -1273,7 +1316,7 @@ document.getElementById("set-heat-btn").addEventListener("click", async () => {
       throw new Error(detail.detail || "Server error " + resp.status);
     }
     const data = await resp.json();
-    renderHeatInfo(data);
+    applyHeatInfoFromAction(data);
     updateAdminHeat(data.current_heat);
   } catch (err) {
     showError("Could not set heat: " + err.message);
@@ -1285,7 +1328,13 @@ document.getElementById("set-heat-btn").addEventListener("click", async () => {
 const startKnockoutBtn = document.getElementById("start-knockout-btn");
 if (startKnockoutBtn) {
   startKnockoutBtn.addEventListener("click", async () => {
-    if (!confirm("Start Knockout? The top 4 teams advance to the semi-finals.")) return;
+    const isShuffled = isShuffledMode();
+    const question = isShuffled
+      ? "Start the 1v1 knockout? The top 4 players by APPG go to the semi-finals."
+      : "Start Knockout? The top 4 teams advance to the semi-finals.";
+    // The warning is informational (it never blocks), but the admin should see it here.
+    const warning = isShuffled ? flowEl("knockout-warning").textContent : "";
+    if (!confirm(warning ? `${question}\n\n${warning}` : question)) return;
     try {
       const resp = await fetch(API_BASE_URL + "/admin/start-knockout", {
         method: "POST",
@@ -1296,7 +1345,7 @@ if (startKnockoutBtn) {
         throw new Error(detail.detail || "Server error " + resp.status);
       }
       const data = await resp.json();
-      renderHeatInfo(data);
+      applyHeatInfoFromAction(data);
       updateAdminHeat(data.current_heat);
       loadLeaderboard();
     } catch (err) {
@@ -1782,7 +1831,7 @@ SETTING_FIELDS.forEach((field) => {
 });
 
 async function postAdminJson(path, body) {
-  const resp = await fetch(API_BASE_URL + path, {
+  const resp = await fetchRetryOnBusy(API_BASE_URL + path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
     body: JSON.stringify(body),

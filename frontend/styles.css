@@ -1747,6 +1747,15 @@ tbody tr:hover {
   box-shadow: 0 0 24px rgba(255, 215, 0, 0.35);
 }
 
+/* The banner is a persistent live region (so the champion is announced once); while it
+   has no text it stays in the accessibility tree but takes no space and paints nothing. */
+.winner-banner:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+
 /* ── Tournament mode (Fixed Teams / Shuffled Teams) ─────────────────── */
 
 /* body[data-mode] is set from the server's mode (or primed from the cached
@@ -1769,25 +1778,17 @@ body[data-mode="unknown"][data-labels-neutral] [data-label-fixed] {
   visibility: visible;
 }
 
-/* Scoreboard while the mode is still unknown: both tables are hidden, say why. */
-.mode-unknown-only {
-  display: none;
+/* Scoreboard while the mode is still unknown: both tables are hidden, so a status line
+   says why. The element is always rendered (empty = zero height) so a screen reader
+   announces the text when it is swapped in. */
+.scoreboard-status {
   padding: 2rem 1rem;
   color: var(--text-muted);
   text-align: center;
 }
 
-body[data-mode="unknown"] .mode-unknown-only.when-connecting {
-  display: block;
-}
-
-body[data-mode="unknown"][data-labels-neutral] .mode-unknown-only.when-connecting,
-body[data-mode="unknown"]:not([data-labels-neutral]) .mode-unknown-only.when-failed {
-  display: none;
-}
-
-body[data-mode="unknown"][data-labels-neutral] .mode-unknown-only.when-failed {
-  display: block;
+.scoreboard-status:empty {
+  padding: 0;
 }
 
 .sr-only {
@@ -2608,4 +2609,223 @@ body[data-mode="shuffled"] #players-body tr.player-inactive {
   .heat-timer.timer-countdown {
     animation: none;
   }
+}
+
+
+/* ── Heat flow (Shuffled): cooldown, vote to start, knockout bracket ──── */
+
+:root {
+  /* White text on --accent is 3.8:1; the vote button is normal-size text, so it needs AA. */
+  --accent-strong: #c92a4b;
+}
+
+/* Next heat in mm:ss — the finished heat's tiles stay visible underneath. */
+.heat-cooldown {
+  max-width: 36rem;
+  margin: 1rem auto 0;
+  padding: 0.8rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--surface2);
+  border-radius: var(--radius);
+  text-align: center;
+}
+
+.heat-cooldown-label {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.heat-cooldown-time {
+  margin-top: 0.15rem;
+  font-size: 1.6rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+/* Vote to start: button + "x / n votes", then who has voted. */
+.vote-panel {
+  max-width: 36rem;
+  margin: 1rem auto 0;
+  padding: 0.9rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--surface2);
+  border-radius: var(--radius);
+}
+
+.vote-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+}
+
+.vote-btn {
+  flex: 1 1 11rem;
+  min-height: 2.9rem;
+  background: var(--accent-strong);
+  color: #fff;
+  font-weight: 700;
+}
+
+.vote-btn.is-withdraw {
+  background: var(--surface2);
+  border: 1px solid var(--text-muted);
+}
+
+/* Hover only where there is a real pointer (a tap would leave :hover stuck on touch)
+   and never on a blocked button. Both states darken the ground, so the label contrast
+   can only improve: white on --accent-strong stays above AA, and so does the light
+   label on the withdraw button's --surface2. */
+@media (hover: hover) {
+  .vote-btn:not([aria-disabled="true"]):hover {
+    filter: brightness(0.88);
+  }
+}
+
+.vote-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.vote-btn:focus-visible,
+#vote-accept-btn:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: 2px;
+}
+
+.vote-count {
+  font-size: 1.3rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.vote-hint {
+  margin-top: 0.6rem;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  line-height: 1.35;
+}
+
+.vote-hint:empty {
+  margin: 0;
+}
+
+.vote-voters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.7rem;
+  list-style: none;
+}
+
+.voter-chip {
+  padding: 0.15rem 0.7rem;
+  border: 1px solid var(--success);
+  border-radius: 999px;
+  background: rgba(46, 204, 113, 0.14);
+  font-size: 0.9rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.voter-none {
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.vote-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+  margin-top: 0.8rem;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid #f5b301;
+  border-radius: var(--radius);
+  background: rgba(245, 179, 1, 0.12);
+  font-weight: 700;
+}
+
+.vote-notice.hidden {
+  display: none;
+}
+
+.vote-error {
+  margin-top: 0.7rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--error);
+  border-radius: var(--radius);
+  color: var(--error-text);
+  font-size: 0.95rem;
+  line-height: 1.35;
+}
+
+.vote-error:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* Knockout bracket: SF1 / SF2 / Final over each 1v1 tile, silver and gold like the
+   Semi Finals / Finals headings. */
+.bracket-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.bracket-label {
+  font-size: 1.15rem;
+  letter-spacing: 0.1em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.bracket-slot.is-semi .bracket-label {
+  color: #dcdcdc;
+  text-shadow: 0 0 12px rgba(220, 220, 220, 0.6);
+}
+
+.bracket-slot.is-final .bracket-label {
+  color: #ffd700;
+  text-shadow: 0 0 12px rgba(255, 215, 0, 0.6);
+}
+
+.bracket-slot.is-semi .matchup-card {
+  border-color: rgba(220, 220, 220, 0.55);
+}
+
+.bracket-slot.is-final .matchup-card {
+  border-color: rgba(255, 215, 0, 0.75);
+}
+
+/* Start Knockout hints (Admin, Shuffled) */
+.knockout-blocked {
+  margin-top: 0.6rem;
+}
+
+.knockout-blocked:empty,
+.inline-feedback.warning:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.inline-feedback.warning {
+  margin-top: 0.6rem;
+  border: 1px solid #f5b301;
+  background: rgba(245, 179, 1, 0.12);
+  color: var(--text);
+}
+
+/* "Up next" in the bracket is fixed (not a forecast): solid border, no "subject to change". */
+.heat-next.is-bracket {
+  border-style: solid;
+  border-color: var(--surface2);
 }

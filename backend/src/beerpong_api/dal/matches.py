@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from beerpong_api.dal.heat_state import get_state, save_state
 from beerpong_api.db.client import get_container
 from beerpong_api.db.models import KNOCKOUT_TIE_MESSAGE, HeatState, MatchCreate, MatchResult
 
@@ -60,16 +61,13 @@ def _insert_shuffled_match(payload: MatchCreate, state: HeatState) -> MatchResul
     mode check has the same limitation.
     """
     # Local imports: dal.players and dal.heat both import this module.
-    from beerpong_api.dal.heat import (
-        _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-        get_heat_info,
-    )
+    from beerpong_api.dal.heat import get_heat_info
     from beerpong_api.dal.players import list_players
     from beerpong_api.dal.shuffle import validate_lineup
 
     if not state.stored_matchups and state.phase == "regular":
         get_heat_info()  # a first read generates and stores the lineup
-        state = _get_heat_state()
+        state = get_state()
 
     scheduled = validate_lineup(
         state, payload.table, payload.team1_player_ids, payload.team2_player_ids
@@ -142,13 +140,9 @@ def insert_match(payload: MatchCreate) -> MatchResult:
     """
     # Local import to avoid a circular dependency: dal.heat imports
     # dal.matches.list_matches.
-    from beerpong_api.dal.heat import (
-        _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-        _save_heat_state,  # pyright: ignore[reportPrivateUsage]
-    )
     from beerpong_api.dal.heat_schedule import refresh_schedule
 
-    current = _get_heat_state()
+    current = get_state()
     if current.mode == "shuffled":
         return _insert_shuffled_match(payload, current)
 
@@ -158,7 +152,7 @@ def insert_match(payload: MatchCreate) -> MatchResult:
     if _match_exists_for_heat(team1, team2, payload.heat):
         raise DuplicateMatchError(_DUPLICATE_MATCH_MESSAGE)
 
-    state = _get_heat_state()
+    state = get_state()
     phase = state.phase
 
     max_cups = state.max_cups
@@ -204,10 +198,10 @@ def insert_match(payload: MatchCreate) -> MatchResult:
     # NOTE: re-read state so we pick up any concurrent mutation and avoid
     # overwriting frozen back to False when we save the phase change.
     if phase == "finals":
-        fresh = _get_heat_state()
+        fresh = get_state()
         fresh.frozen = True
         fresh.phase = "complete"
-        _save_heat_state(fresh)
+        save_state(fresh)
 
     # The fixed-mode forecast depends on the recorded results and the phase.
     refresh_schedule()

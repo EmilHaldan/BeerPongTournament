@@ -14,11 +14,8 @@ from typing import Any
 import pytest
 from azure.cosmos.exceptions import CosmosResourceNotFoundError
 
-from beerpong_api.dal import heat, heat_flow, shuffle, votes
-from beerpong_api.dal.heat import (
-    _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-    _save_heat_state,  # pyright: ignore[reportPrivateUsage]
-)
+from beerpong_api.dal import heat_flow, heat_state, shuffle, votes
+from beerpong_api.dal.heat_state import get_state, save_state
 from beerpong_api.dal.matches import delete_match, list_matches
 from beerpong_api.db.client import get_state_container
 from beerpong_api.db.models import HeatMatchup, HeatState
@@ -54,22 +51,22 @@ def _rival_write_before_save(
     The save that follows carries a stale etag, so it must lose with a 412 and retry
     against the rival's state rather than overwrite it. Returns the call counter.
     """
-    real_save = heat._save_heat_state_if_unchanged  # pyright: ignore[reportPrivateUsage]
+    real_save = heat_state.save_state_if_unchanged
     calls: list[int] = []
 
     def save_with_rival(state: HeatState, etag: str | None) -> bool:
         calls.append(1)
         if len(calls) == on_call:
-            _save_heat_state(_get_heat_state().model_copy(update=fields))
+            save_state(get_state().model_copy(update=fields))
         return real_save(state, etag)
 
-    monkeypatch.setattr(heat, "_save_heat_state_if_unchanged", save_with_rival)
+    monkeypatch.setattr(heat_state, "save_state_if_unchanged", save_with_rival)
     return calls
 
 
 def _state_document_exists() -> None:
     """Persist the default state so later writes carry an etag (a missing doc has none)."""
-    _save_heat_state(_get_heat_state())
+    save_state(get_state())
 
 
 # ── Auto-advance needs a heat that is still fully scored ─────────────
@@ -96,7 +93,7 @@ def test_poll_does_not_advance_a_cooldown_whose_scores_are_gone(clock: Clock) ->
     clock.advance(61)
 
     assert heat_flow.auto_advance_if_due() is False
-    assert _get_heat_state().current_heat == 1
+    assert get_state().current_heat == 1
 
 
 def test_score_deleted_between_the_poll_snapshot_and_the_guard_does_not_advance(
@@ -119,7 +116,7 @@ def test_score_deleted_between_the_poll_snapshot_and_the_guard_does_not_advance(
 
     assert heat_flow.auto_advance_if_due() is False
     assert deleted == [True]
-    assert _get_heat_state().current_heat == 1
+    assert get_state().current_heat == 1
 
 
 # ── Owned-field writes never revert a concurrent write ───────────────
@@ -137,7 +134,7 @@ def test_schedule_write_racing_a_timer_start_does_not_revert_it(
 
     _heat()  # the first read draws the lineup, then stores the forecast
 
-    state = _get_heat_state()
+    state = get_state()
     assert len(calls) >= 3  # the rival forced a retry of the write it raced
     assert state.heat_timer_started_at == RIVAL_TIMER
     assert state.stored_matchups
@@ -154,7 +151,7 @@ def test_admin_setting_racing_a_cooldown_does_not_revert_it(
     resp = client.post("/heat/timer-duration", json={"seconds": 120}, headers=ADMIN)
 
     assert resp.status_code == 200
-    state = _get_heat_state()
+    state = get_state()
     assert state.timer_duration == 120
     assert state.cooldown_ends_at == cooldown
 
@@ -167,14 +164,14 @@ def test_start_timer_returns_503_when_the_conditional_write_keeps_losing(
 ) -> None:
     _add_players(4)
     _state_document_exists()
-    monkeypatch.setattr(heat, "_save_heat_state_if_unchanged", lambda _state, _etag: False)
+    monkeypatch.setattr(heat_state, "save_state_if_unchanged", lambda _state, _etag: False)
 
     resp = client.post("/heat/start-timer", headers=ADMIN)
 
     assert resp.status_code == 503
     assert resp.headers["Retry-After"] == "1"
     assert "busy" in resp.json()["detail"]
-    assert _get_heat_state().heat_timer_started_at is None
+    assert get_state().heat_timer_started_at is None
 
 
 def test_admin_setting_returns_503_when_its_write_keeps_losing(
@@ -182,14 +179,14 @@ def test_admin_setting_returns_503_when_its_write_keeps_losing(
 ) -> None:
     _add_players(4)
     _state_document_exists()
-    monkeypatch.setattr(heat, "_save_heat_state_if_unchanged", lambda _state, _etag: False)
+    monkeypatch.setattr(heat_state, "save_state_if_unchanged", lambda _state, _etag: False)
 
     resp = client.post("/heat/tables", json={"count": 3}, headers=ADMIN)
 
     assert resp.status_code == 503
     assert resp.headers["Retry-After"] == "1"
     monkeypatch.undo()
-    assert _get_heat_state().tables != 3
+    assert get_state().tables != 3
 
 
 def test_deciding_vote_returns_503_when_the_timer_write_keeps_losing(
@@ -199,14 +196,14 @@ def test_deciding_vote_returns_503_when_the_timer_write_keeps_losing(
     a, b, *_ = _seated(_heat())
     assert client.post("/heat/vote-threshold", json={"pct": 50}, headers=ADMIN).status_code == 200
     _vote(a)
-    monkeypatch.setattr(heat, "_save_heat_state_if_unchanged", lambda _state, _etag: False)
+    monkeypatch.setattr(heat_state, "save_state_if_unchanged", lambda _state, _etag: False)
 
     resp = _vote(b)
 
     assert resp.status_code == 503
     assert resp.headers["Retry-After"] == "1"
     monkeypatch.undo()
-    assert _get_heat_state().heat_timer_started_at is None
+    assert get_state().heat_timer_started_at is None
     # The vote itself is stored: the voter's retry re-decides it.
     assert {d["id"] for d in _vote_documents()} == {f"vote:1:{a}", f"vote:1:{b}"}
     assert _vote(b).json()["timer_started_at"] is not None
@@ -219,7 +216,7 @@ def test_poll_starts_the_cooldown_a_failed_score_hook_never_set(
     with monkeypatch.context() as patched:
         patched.setattr(heat_flow, "on_score_recorded", lambda: None)  # e.g. all retries lost
         _score_all(_heat())
-    assert _get_heat_state().cooldown_ends_at is None
+    assert get_state().cooldown_ends_at is None
 
     healed = _heat()
 
@@ -232,7 +229,7 @@ def test_poll_starts_the_cooldown_a_failed_score_hook_never_set(
 def test_poll_clears_a_cooldown_that_outlived_its_scores(clock: Clock) -> None:
     _add_players(4)
     _score_all(_heat())
-    assert _get_heat_state().cooldown_ends_at is not None
+    assert get_state().cooldown_ends_at is not None
     for match in list_matches():
         delete_match(match.id)  # the route's on_score_removed never ran
 
@@ -271,7 +268,7 @@ def test_reshuffle_is_blocked_by_a_score_that_lands_before_the_write(
 ) -> None:
     _add_players(4)
     heat_view = _heat()
-    lineup = _get_heat_state().stored_matchups
+    lineup = get_state().stored_matchups
     real_lineup = shuffle.generate_lineup
     scored: list[bool] = []
 
@@ -286,7 +283,7 @@ def test_reshuffle_is_blocked_by_a_score_that_lands_before_the_write(
     resp = client.post("/heat/reshuffle", headers=ADMIN)
 
     assert resp.status_code == 409
-    assert _get_heat_state().stored_matchups == lineup
+    assert get_state().stored_matchups == lineup
 
 
 # ── Votes after an advance ───────────────────────────────────────────
@@ -303,7 +300,7 @@ def test_auto_advance_keeps_votes_already_cast_for_the_new_heat(
 
     def clear_after_an_early_vote(*, before_heat: int | None = None) -> None:
         # A player of heat 2 votes in the gap between the state write and this cleanup.
-        pid = heat_flow.heat_player_ids(_get_heat_state())[0]
+        pid = heat_flow.heat_player_ids(get_state())[0]
         early_voter.append(pid)
         votes.put_vote(2, pid)
         real_clear(before_heat=before_heat)
@@ -363,7 +360,7 @@ def test_voting_works_in_a_one_v_one_heat_outside_the_regular_phase(clock: Clock
         team1_player_ids=[ids[0]],
         team2_player_ids=[ids[1]],
     )
-    _save_heat_state(
+    save_state(
         HeatState(mode="shuffled", phase="semifinals", current_heat=3, stored_matchups=[matchup])
     )
 
@@ -388,7 +385,7 @@ def test_a_one_v_one_heat_never_cools_down_or_auto_advances(clock: Clock) -> Non
         team1_player_ids=[ids[0]],
         team2_player_ids=[ids[1]],
     )
-    _save_heat_state(
+    save_state(
         HeatState(
             mode="shuffled",
             phase="semifinals",
@@ -399,4 +396,4 @@ def test_a_one_v_one_heat_never_cools_down_or_auto_advances(clock: Clock) -> Non
     )
 
     assert heat_flow.auto_advance_if_due() is False
-    assert _get_heat_state().current_heat == 3
+    assert get_state().current_heat == 3

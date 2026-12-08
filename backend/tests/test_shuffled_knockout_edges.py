@@ -9,12 +9,9 @@ from typing import Any
 
 import pytest
 
-from beerpong_api.dal import heat as heat_mod
-from beerpong_api.dal import knockout, votes
-from beerpong_api.dal.heat import (
-    _get_heat_state,  # pyright: ignore[reportPrivateUsage]
-)
+from beerpong_api.dal import heat_state, knockout, votes
 from beerpong_api.dal.heat_flow import is_heat_finished
+from beerpong_api.dal.heat_state import get_state
 from beerpong_api.dal.matches import delete_match, list_matches
 from beerpong_api.db.client import get_container
 from beerpong_api.db.models import HeatState, MatchResult
@@ -42,7 +39,7 @@ def _finals_match(final: dict[str, Any], s1: int, s2: int) -> MatchResult:
         team2_name=final["team2_name"],
         team1_score=s1,
         team2_score=s2,
-        heat=_get_heat_state().current_heat,
+        heat=get_state().current_heat,
         phase="finals",
         table=1,
         team1_player_ids=final["team1_player_ids"],
@@ -79,7 +76,7 @@ def test_knockout_started_after_the_heat_was_set_back_never_collides_with_stale_
     assert started["current_heat"] == stale_heat + 1
     first = started["matchups"][0]
     assert first["recorded"] is False, "the stale match is not shown as a bracket result"
-    assert not is_heat_finished(_get_heat_state(), list_matches())
+    assert not is_heat_finished(get_state(), list_matches())
     assert _advance().status_code == 400  # nothing recorded yet
     _score_ok(first)  # not "Match has already been submitted"
 
@@ -142,8 +139,8 @@ def test_start_is_rejected_when_a_score_changes_the_seeds_before_the_write(
 
     assert resp.status_code == 400
     assert resp.json()["detail"] == CHANGED_MESSAGE
-    assert _get_heat_state().phase == "regular"
-    assert _get_heat_state().knockout_seed_player_ids == []
+    assert get_state().phase == "regular"
+    assert get_state().knockout_seed_player_ids == []
 
 
 def test_advance_is_rejected_when_a_semifinal_is_deleted_before_the_write(
@@ -169,7 +166,7 @@ def test_advance_is_rejected_when_a_semifinal_is_deleted_before_the_write(
 
     assert resp.status_code == 400
     assert resp.json()["detail"] == CHANGED_MESSAGE
-    assert _get_heat_state().phase == "semifinals"
+    assert get_state().phase == "semifinals"
 
 
 def test_advance_is_rejected_as_already_moved_on_when_another_admin_advanced_first(
@@ -189,13 +186,13 @@ def test_advance_is_rejected_as_already_moved_on_when_another_admin_advanced_fir
         return result
 
     monkeypatch.setattr(knockout, "list_matches", list_then_advance)
-    heat_before = _get_heat_state().current_heat
+    heat_before = get_state().current_heat
 
     resp = _advance()
 
     assert resp.status_code == 400
     assert resp.json()["detail"] == knockout.ALREADY_MOVED_ON_MESSAGE
-    assert _get_heat_state().current_heat == heat_before + 1
+    assert get_state().current_heat == heat_before + 1
 
 
 def test_state_changed_messages_keep_the_wording_the_frontend_matches_on() -> None:
@@ -264,12 +261,12 @@ def test_advance_keeps_a_vote_already_cast_for_the_next_bracket_heat() -> None:
 
 def _lose_the_completing_write(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every conditional heat-state write that would move the phase to complete loses its race."""
-    original = heat_mod._save_heat_state_if_unchanged  # pyright: ignore[reportPrivateUsage]
+    original = heat_state.save_state_if_unchanged
 
     def lossy(state: HeatState, etag: str | None) -> bool:
         return False if state.phase == "complete" else original(state, etag)
 
-    monkeypatch.setattr(heat_mod, "_save_heat_state_if_unchanged", lossy)
+    monkeypatch.setattr(heat_state, "save_state_if_unchanged", lossy)
 
 
 def test_recording_the_final_succeeds_when_the_completing_write_keeps_losing_the_race(
@@ -282,7 +279,7 @@ def test_recording_the_final_succeeds_when_the_completing_write_keeps_losing_the
 
     assert resp.status_code == 201, "the score is stored, so the client must not be told to retry"
     assert resp.json()["team1_score"] == 6
-    assert _get_heat_state().phase == "finals"  # not completed yet
+    assert get_state().phase == "finals"  # not completed yet
     # The retry the old 503 invited is refused: the Final really is stored (once).
     assert _score(final, 1, 6).status_code == 400
     assert len([m for m in list_matches() if m.phase == "finals"]) == 1
@@ -321,7 +318,7 @@ def test_vote_in_the_complete_phase_is_rejected_and_never_starts_a_timer() -> No
     assert (first.status_code, second.status_code) == (400, 400)
     assert "complete" in first.json()["detail"]
     assert _heat()["timer_started_at"] is None
-    assert votes.list_votes(_get_heat_state().current_heat) == []
+    assert votes.list_votes(get_state().current_heat) == []
 
 
 # ── Ties and deletes in a bracket ────────────────────────────────────
@@ -380,7 +377,7 @@ def test_deleting_the_first_semifinal_after_advancing_blocks_the_final_until_a_r
 def test_duplicate_semifinal_documents_resolve_to_the_first_submitted_everywhere() -> None:
     ids = _ranked_players(tables=2)
     sf1, sf2 = _start()["matchups"]
-    heat = _get_heat_state().current_heat
+    heat = get_state().current_heat
     now = datetime.now(UTC)
     for created_at, s1, s2 in (
         ((now - timedelta(minutes=5)).isoformat(), 6, 1),  # first: side 1 (seed 1) wins
@@ -462,12 +459,12 @@ def test_bracket_transitions_do_not_persist_a_forecast() -> None:
     _ranked_players(tables=1)
     _start()
     _heat()
-    assert _get_heat_state().forecast_key is None
+    assert get_state().forecast_key is None
     _score_ok(_heat()["matchups"][0])
     _advance()
     _heat()
 
-    assert _get_heat_state().forecast_key is None
+    assert get_state().forecast_key is None
 
 
 # ── Mode switch in the middle of a knockout ──────────────────────────
@@ -482,7 +479,7 @@ def test_switching_mode_mid_knockout_clears_every_bracket_field(target: str) -> 
     resp = client.post("/admin/mode", json={"mode": target}, headers=ADMIN)
 
     assert resp.status_code == 200
-    state = _get_heat_state()
+    state = get_state()
     assert (state.phase, state.frozen, state.current_heat) == ("regular", False, 1)
     assert state.knockout_seeds == []
     assert state.knockout_seed_player_ids == []

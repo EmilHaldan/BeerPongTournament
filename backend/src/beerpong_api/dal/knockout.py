@@ -20,8 +20,8 @@ per-player ranking (``compute_player_leaderboard``):
 * Recording the Final freezes the tournament, moves the phase to ``complete`` and fixes the
   champion.
 
-Functions import ``dal.heat`` / ``dal.player_leaderboard`` lazily because ``dal.heat``
-imports this module.
+Heat-state access goes through the leaf ``dal.heat_state``, so this module has no lazy
+imports of ``dal.heat``.
 """
 
 from __future__ import annotations
@@ -31,7 +31,9 @@ from dataclasses import dataclass, field
 from beerpong_api.dal import shuffle
 from beerpong_api.dal._normalize import normalize_name
 from beerpong_api.dal.heat_flow import is_heat_finished
+from beerpong_api.dal.heat_state import get_state, update_state_if
 from beerpong_api.dal.matches import list_matches
+from beerpong_api.dal.player_leaderboard import compute_player_leaderboard
 from beerpong_api.dal.players import list_players
 from beerpong_api.dal.votes import clear_votes
 from beerpong_api.db.models import (
@@ -79,8 +81,6 @@ def evaluate_gate(
     top four play. There is deliberately no equal-games rule: unequal game counts among the
     active players only produce ``warning``.
     """
-    from beerpong_api.dal.player_leaderboard import compute_player_leaderboard
-
     if state.phase != "regular":
         return KnockoutGate(allowed=False)
 
@@ -172,13 +172,7 @@ def start_shuffled_knockout() -> None:
     re-checks the seeds against the latest results, so two concurrent starts cannot both
     seed and a score recorded since the gate was read cannot leave stale seeds.
     """
-    # Lazy: dal.heat imports this module; these are the DAL's own state helpers.
-    from beerpong_api.dal.heat import (  # pyright: ignore[reportPrivateUsage]
-        _get_heat_state,
-        _update_state_if,
-    )
-
-    snapshot = _get_heat_state()
+    snapshot = get_state()
     if snapshot.phase != "regular":
         raise ValueError(ALREADY_STARTED_MESSAGE)
     matches = list_matches()
@@ -217,7 +211,7 @@ def start_shuffled_knockout() -> None:
             }
         )
 
-    latest, applied = _update_state_if(_guard, _update, raise_on_conflict=True)
+    latest, applied = update_state_if(_guard, _update, raise_on_conflict=True)
     if not applied:
         if latest.mode == "shuffled" and latest.phase != "regular":
             raise ValueError(ALREADY_STARTED_MESSAGE)
@@ -313,9 +307,6 @@ def advance_shuffled_knockout(state: HeatState) -> None:
     game of the heat is missing or tied, or when the bracket moved on or a result changed
     in the meantime (the write re-derives the next heat from the latest results).
     """
-    # Lazy: dal.heat imports this module; this is the DAL's own state helper.
-    from beerpong_api.dal.heat import _update_state_if  # pyright: ignore[reportPrivateUsage]
-
     update = _next_bracket_fields(state, list_matches())
 
     def _guard(latest: HeatState) -> bool:
@@ -330,7 +321,7 @@ def advance_shuffled_knockout(state: HeatState) -> None:
         except ValueError:
             return False
 
-    latest, applied = _update_state_if(
+    latest, applied = update_state_if(
         _guard,
         lambda latest: latest.model_copy(
             update={**_bracket_reset(), **update, "current_heat": latest.current_heat + 1}
@@ -362,20 +353,14 @@ def complete_if_final_recorded(
     ``snapshot`` is a state the caller just read (the poll shares one read). Returns True
     when this call did it.
     """
-    # Lazy: dal.heat imports this module; these are the DAL's own state helpers.
-    from beerpong_api.dal.heat import (  # pyright: ignore[reportPrivateUsage]
-        _get_heat_state,
-        _update_state_if,
-    )
-
-    snapshot = _get_heat_state() if snapshot is None else snapshot
+    snapshot = get_state() if snapshot is None else snapshot
     if snapshot.mode != "shuffled" or snapshot.phase != "finals":
         return False
     if not is_heat_finished(snapshot, list_matches()):
         return False
     expected_heat = snapshot.current_heat
 
-    _, applied = _update_state_if(
+    _, applied = update_state_if(
         lambda latest: (
             latest.mode == "shuffled"
             and latest.phase == "finals"

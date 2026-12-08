@@ -25,6 +25,7 @@ src/beerpong_api/
     matches.py     # insert_match, list_matches, reset_matches
     leaderboard.py # compute_leaderboard
     player_leaderboard.py # compute_player_leaderboard
+    heat_state.py  # heat-state document access (leaf: get_state, save_state, update_state_if)
   db/
     client.py      # Cosmos DB client init + ContainerLike protocol
     models.py      # Pydantic models

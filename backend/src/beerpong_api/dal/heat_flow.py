@@ -139,11 +139,12 @@ def on_score_recorded() -> None:
     _start_cooldown_if_finished(_get_heat_state())
 
 
-def _start_cooldown_if_finished(snapshot: HeatState) -> None:
+def _start_cooldown_if_finished(snapshot: HeatState, *, healing: bool = False) -> None:
     """Start the cooldown when ``snapshot``'s heat is fully scored and none is running.
 
     Idempotent and guarded: the write applies only while that heat is still current,
-    has no cooldown and is still fully scored.
+    has no cooldown and is still fully scored. ``healing`` is the poll path: it skips a
+    heat an admin deliberately set (``cooldown_suppressed_heat``); a fresh score never does.
     """
     from beerpong_api.dal.heat import _update_state_if  # pyright: ignore[reportPrivateUsage]
 
@@ -151,6 +152,7 @@ def _start_cooldown_if_finished(snapshot: HeatState) -> None:
         not _has_cooldown_flow(snapshot)
         or snapshot.cooldown_ends_at is not None
         or not snapshot.stored_matchups
+        or (healing and snapshot.cooldown_suppressed_heat == snapshot.current_heat)
         or not is_heat_finished(snapshot, list_matches())
     ):
         return
@@ -213,7 +215,11 @@ def auto_advance_if_due() -> bool:
 
     snapshot = _get_heat_state()
     if snapshot.cooldown_ends_at is None:
-        _start_cooldown_if_finished(snapshot)  # no-op unless the heat is finished
+        # No-op unless the heat is finished (and was not rewound onto by an admin).
+        _start_cooldown_if_finished(snapshot, healing=True)
+        return False
+    if _has_cooldown_flow(snapshot) and not is_heat_finished(snapshot, list_matches()):
+        on_score_removed()  # a cooldown that outlived its scores (the clear was lost)
         return False
     if not _is_cooldown_due(snapshot):
         return False

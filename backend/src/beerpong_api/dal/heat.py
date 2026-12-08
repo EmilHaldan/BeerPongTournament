@@ -894,6 +894,7 @@ def reset_tournament() -> HeatInfo:
     state.forecast_key = None
     state.heat_timer_started_at = None
     state.cooldown_ends_at = None
+    state.cooldown_suppressed_heat = None
     state.phase = "regular"
     state.knockout_seeds = []
     state.frozen = False
@@ -918,6 +919,8 @@ def set_heat(heat_number: int) -> HeatInfo:
         state.knockout_seeds = []
         state.frozen = False
     state.current_heat = heat_number
+    # An already fully scored heat chosen on purpose stays put: no self-healed cooldown.
+    state.cooldown_suppressed_heat = heat_number
     if state.mode == "shuffled":
         schedule = shuffle.generate_lineup(state, list_players(), list_matches())
         matchups, sitting = schedule.matchups, schedule.sitting_out

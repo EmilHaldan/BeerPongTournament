@@ -138,6 +138,8 @@ class HeatState(BaseModel):
     # heat is scored; the finished heat stays current until then. Votes live in their own
     # documents (see ``dal/votes.py``), never on this document.
     cooldown_ends_at: str | None = None
+    # Heat an admin rewound onto with POST /heat/set: a poll must not restart its cooldown.
+    cooldown_suppressed_heat: int | None = None
     tournament_id: str = Field(default="default", alias="tournamentId")
 
     model_config = {"populate_by_name": True}

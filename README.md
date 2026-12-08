@@ -177,7 +177,7 @@ All admin-protected endpoints require an `X-Admin-Token` header matching the `AD
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/heat` | Current heat info (number, matchups, timer, tables). Shuffled mode also returns `cooldown_ends_at`, `votes` and `votes_required`, and a poll after the finished heat's cooldown has passed advances the heat (once, however many clients poll, and only while the heat is still fully scored: deleting or resetting a score cancels the cooldown). A poll also starts a cooldown that a finished heat is missing |
+| GET | `/heat` | Current heat info (number, matchups, timer, tables). Shuffled mode also returns `cooldown_ends_at`, `votes` and `votes_required`, and a poll after the finished heat's cooldown has passed advances the heat (once, however many clients poll, and only while the heat is still fully scored: deleting or resetting a score cancels the cooldown). A poll also starts a cooldown that a finished heat is missing (except on a heat an admin chose with `POST /heat/set`) and drops one whose scores are gone |
 | POST | `/heat/vote` | Vote to start the current heat (public, shuffled mode only). Body: `{player_id: str, vote: bool}`; `vote: false` withdraws. 400 if not shuffled mode, the player is not in the current heat, or the heat is cooling down; 404 for an unknown player. Reaching `votes_required` starts the heat timer; later votes are ignored. 503 (retry) if the timer write kept losing a concurrent write; the vote itself is kept |
 | POST | `/heat/start-next` | Advance to the next heat (admin) |
 | POST | `/heat/set` | Set the heat to a specific value (admin) |

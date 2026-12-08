@@ -379,6 +379,7 @@ def advance_shuffled_state(
             "sitting_out": next_sitting,
             "heat_timer_started_at": None,
             "cooldown_ends_at": None,
+            "cooldown_suppressed_heat": None,
             "next_matchups": [],
             "next_sitting_out": [],
             "forecast_key": None,
@@ -413,21 +414,31 @@ def reshuffle_current_heat() -> HeatInfo:
     if state.phase != "regular":
         raise ValueError("Reshuffle is not available once the knockout has started")
 
+    blocked = ReshuffleBlockedError(
+        "A score has already been recorded for this heat, so it can no longer be reshuffled"
+    )
     matches = list_matches()
     if any(m.heat == state.current_heat for m in matches):
-        raise ReshuffleBlockedError(
-            "A score has already been recorded for this heat, so it can no longer be reshuffled"
-        )
+        raise blocked
 
     schedule = shuffle.generate_lineup(state, list_players(), matches, avoid=state.stored_matchups)
+
+    def _guard(latest: HeatState) -> bool:
+        # Re-checked at the write: a score that landed since the check above blocks it too.
+        return _same_slot(latest, state) and not any(
+            m.heat == latest.current_heat for m in list_matches()
+        )
+
     _, applied = _update_state_if(
-        lambda latest: _same_slot(latest, state),
+        _guard,
         lambda latest: latest.model_copy(
             update={"stored_matchups": schedule.matchups, "sitting_out": schedule.sitting_out}
         ),
         raise_on_conflict=True,
     )
     if not applied:
+        if any(m.heat == state.current_heat for m in list_matches()):
+            raise blocked
         raise ValueError("The heat changed while it was being reshuffled; try again")
     clear_votes()  # the seated players changed, so did who may vote
     refresh_schedule()

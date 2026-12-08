@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from azure.cosmos.exceptions import CosmosResourceNotFoundError
 
-from beerpong_api.dal import heat, heat_flow, votes
+from beerpong_api.dal import heat, heat_flow, shuffle, votes
 from beerpong_api.dal.heat import (
     _get_heat_state,  # pyright: ignore[reportPrivateUsage]
     _save_heat_state,  # pyright: ignore[reportPrivateUsage]
@@ -28,6 +28,7 @@ from test_heat_flow import (
     _add_players,  # pyright: ignore[reportPrivateUsage]
     _finish_current_heat,  # pyright: ignore[reportPrivateUsage]
     _heat,  # pyright: ignore[reportPrivateUsage]
+    _score,  # pyright: ignore[reportPrivateUsage]
     _score_all,  # pyright: ignore[reportPrivateUsage]
     _seated,  # pyright: ignore[reportPrivateUsage]
     _vote,  # pyright: ignore[reportPrivateUsage]
@@ -171,7 +172,24 @@ def test_start_timer_returns_503_when_the_conditional_write_keeps_losing(
     resp = client.post("/heat/start-timer", headers=ADMIN)
 
     assert resp.status_code == 503
+    assert resp.headers["Retry-After"] == "1"
+    assert "busy" in resp.json()["detail"]
     assert _get_heat_state().heat_timer_started_at is None
+
+
+def test_admin_setting_returns_503_when_its_write_keeps_losing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _add_players(4)
+    _state_document_exists()
+    monkeypatch.setattr(heat, "_save_heat_state_if_unchanged", lambda _state, _etag: False)
+
+    resp = client.post("/heat/tables", json={"count": 3}, headers=ADMIN)
+
+    assert resp.status_code == 503
+    assert resp.headers["Retry-After"] == "1"
+    monkeypatch.undo()
+    assert _get_heat_state().tables != 3
 
 
 def test_deciding_vote_returns_503_when_the_timer_write_keeps_losing(
@@ -186,6 +204,7 @@ def test_deciding_vote_returns_503_when_the_timer_write_keeps_losing(
     resp = _vote(b)
 
     assert resp.status_code == 503
+    assert resp.headers["Retry-After"] == "1"
     monkeypatch.undo()
     assert _get_heat_state().heat_timer_started_at is None
     # The vote itself is stored: the voter's retry re-decides it.
@@ -208,6 +227,66 @@ def test_poll_starts_the_cooldown_a_failed_score_hook_never_set(
     assert healed["cooldown_ends_at"] == (clock.now + timedelta(seconds=60)).isoformat()
     clock.advance(61)
     assert _heat()["current_heat"] == 2
+
+
+def test_poll_clears_a_cooldown_that_outlived_its_scores(clock: Clock) -> None:
+    _add_players(4)
+    _score_all(_heat())
+    assert _get_heat_state().cooldown_ends_at is not None
+    for match in list_matches():
+        delete_match(match.id)  # the route's on_score_removed never ran
+
+    data = _heat()
+
+    assert data["cooldown_ends_at"] is None
+    assert _vote(_seated(data)[0]).status_code == 200  # voting is open again
+
+
+def test_rewinding_onto_a_finished_heat_is_not_undone_by_a_poll(clock: Clock) -> None:
+    _finish_current_heat()
+    assert client.post("/heat/set", json={"heat": 1}, headers=ADMIN).status_code == 200
+
+    first = _heat()
+    clock.advance(61)
+    second = _heat()
+
+    assert first["cooldown_ends_at"] is None
+    assert second["cooldown_ends_at"] is None
+    assert second["current_heat"] == 1
+
+
+def test_a_fresh_score_still_starts_the_cooldown_on_a_rewound_heat(clock: Clock) -> None:
+    _finish_current_heat()
+    assert client.post("/heat/set", json={"heat": 1}, headers=ADMIN).status_code == 200
+    match_id = list_matches()[0].id
+    assert client.delete(f"/matches/{match_id}", headers=ADMIN).status_code == 200
+
+    _score_all(_heat())
+
+    assert _heat()["cooldown_ends_at"] == (clock.now + timedelta(seconds=60)).isoformat()
+
+
+def test_reshuffle_is_blocked_by_a_score_that_lands_before_the_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _add_players(4)
+    heat_view = _heat()
+    lineup = _get_heat_state().stored_matchups
+    real_lineup = shuffle.generate_lineup
+    scored: list[bool] = []
+
+    def lineup_after_a_score(*args: Any, **kwargs: Any) -> Any:
+        if not scored:
+            scored.append(True)
+            _score(heat_view["matchups"][0])  # lands between the check and the write
+        return real_lineup(*args, **kwargs)
+
+    monkeypatch.setattr(shuffle, "generate_lineup", lineup_after_a_score)
+
+    resp = client.post("/heat/reshuffle", headers=ADMIN)
+
+    assert resp.status_code == 409
+    assert _get_heat_state().stored_matchups == lineup
 
 
 # ── Votes after an advance ───────────────────────────────────────────

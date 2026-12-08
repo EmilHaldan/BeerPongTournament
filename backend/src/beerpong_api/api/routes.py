@@ -32,6 +32,7 @@ from beerpong_api.dal.matches import (
     list_matches,
     reset_matches,
 )
+from beerpong_api.dal.player_leaderboard import compute_player_leaderboard
 from beerpong_api.dal.players import (
     PlayerHasMatchesError,
     assign_player_to_team,
@@ -60,6 +61,7 @@ from beerpong_api.db.models import (
     Player,
     PlayerActiveUpdate,
     PlayerCreate,
+    PlayerLeaderboardEntry,
     PlayerTeamAssignment,
     Team,
     TeamCreate,
@@ -171,6 +173,16 @@ def leaderboard() -> list[LeaderboardEntry]:
     Ties (equal scores) count as neither win nor loss.
     """
     return compute_leaderboard()
+
+
+@router.get("/leaderboard/players", response_model=list[PlayerLeaderboardEntry])
+def player_leaderboard() -> list[PlayerLeaderboardEntry]:
+    """Return the per-player leaderboard (regular phase, shuffled matches only).
+
+    Players with an average points per game (APPG) rank first, then those still
+    below the minimum-games threshold.
+    """
+    return compute_player_leaderboard()
 
 
 # ── Teams ─────────────────────────────────────────────────────────────

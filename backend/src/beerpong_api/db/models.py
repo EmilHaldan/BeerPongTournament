@@ -237,6 +237,24 @@ class PlayerTeamAssignment(BaseModel):
     team_id: str | None = None
 
 
+class ModeUpdate(BaseModel):
+    """Payload for switching tournament mode. Unknown / missing mode is rejected with 400."""
+
+    mode: str = ""
+
+
+class AppgMinGamesUpdate(BaseModel):
+    """Payload for the APPG minimum-games setting. Out-of-range / missing count -> 400."""
+
+    count: int | None = None
+
+
+class VoteThresholdUpdate(BaseModel):
+    """Payload for the vote-to-start threshold percentage. Out-of-range / missing -> 400."""
+
+    pct: int | None = None
+
+
 # ---------------------------------------------------------------------------
 # CSV import models
 # ---------------------------------------------------------------------------

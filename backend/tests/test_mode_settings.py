@@ -290,6 +290,75 @@ def test_new_settings_endpoints_without_valid_token_return_403(
     _assert_settings(_heat(), {"appg_min_games": 3, "vote_threshold_pct": 50})
 
 
+# ── Auth is checked before body validation ───────────────────────────
+
+_MALFORMED_BODIES = [
+    ("/admin/mode", {"mode": 5}),
+    ("/heat/appg-min-games", {"count": "x"}),
+    ("/heat/vote-threshold", {"pct": [1]}),
+    ("/players/some-id/active", {"active": "not-a-bool"}),
+    ("/players/some-id/active", {}),
+]
+
+
+@pytest.mark.parametrize(("path", "body"), _MALFORMED_BODIES)
+@pytest.mark.parametrize("headers", [BAD_ADMIN, {}], ids=["wrong-token", "missing-token"])
+def test_new_admin_endpoints_with_bad_token_and_malformed_body_return_403(
+    path: str, body: dict[str, Any], headers: dict[str, str]
+) -> None:
+    resp = client.post(path, json=body, headers=headers)
+
+    assert resp.status_code == 403
+    _assert_settings(_heat(), _SHUFFLED_DEFAULTS)
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/admin/mode", {"mode": 5}),
+        ("/heat/appg-min-games", {"count": "x"}),
+        ("/heat/vote-threshold", {"pct": [1]}),
+    ],
+)
+def test_new_admin_endpoints_with_valid_token_and_wrong_typed_value_return_422(
+    path: str, body: dict[str, Any]
+) -> None:
+    resp = client.post(path, json=body, headers=ADMIN)
+
+    assert resp.status_code == 422
+    _assert_settings(_heat(), _SHUFFLED_DEFAULTS)
+
+
+# ── Reset preserves mode and settings ────────────────────────────────
+
+
+@pytest.mark.parametrize("path", ["/admin/reset", "/admin/reset-tournament"])
+def test_admin_reset_preserves_mode_and_settings(path: str) -> None:
+    # Arrange - fixed mode with every setting moved off its default
+    _post_mode("fixed")
+    client.post("/heat/tables", json={"count": 4}, headers=ADMIN)
+    client.post("/heat/max-cups", json={"count": 10}, headers=ADMIN)
+    client.post("/heat/appg-min-games", json={"count": 7}, headers=ADMIN)
+    client.post("/heat/vote-threshold", json={"pct": 80}, headers=ADMIN)
+    client.post("/heat/timer-duration", json={"seconds": 300}, headers=ADMIN)
+    expected = {
+        "mode": "fixed",
+        "tables": 4,
+        "max_cups": 10,
+        "appg_min_games": 7,
+        "vote_threshold_pct": 80,
+        "timer_duration": 300,
+    }
+    _assert_settings(_heat(), expected)
+
+    # Act
+    resp = client.post(path, headers=ADMIN)
+
+    # Assert
+    assert resp.status_code == 200
+    _assert_settings(_heat(), expected)
+
+
 # ── POST /heat/tables mode awareness ─────────────────────────────────
 
 

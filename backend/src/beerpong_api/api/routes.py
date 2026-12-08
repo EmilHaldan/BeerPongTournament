@@ -5,7 +5,7 @@ All routes delegate to DAL functions – they never access the DB client directl
 
 from __future__ import annotations
 
-from fastapi import APIRouter, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
 
 from beerpong_api.dal.heat import (
     advance_heat,
@@ -50,17 +50,20 @@ from beerpong_api.dal.teams import (
     wipe_all_teams,
 )
 from beerpong_api.db.models import (
+    AppgMinGamesUpdate,
     HeatInfo,
     ImportSummary,
     LeaderboardEntry,
     MatchCreate,
     MatchResult,
+    ModeUpdate,
     Player,
     PlayerActiveUpdate,
     PlayerCreate,
     PlayerTeamAssignment,
     Team,
     TeamCreate,
+    VoteThresholdUpdate,
 )
 from beerpong_api.settings import get_settings
 
@@ -79,6 +82,17 @@ def _require_admin(token: str | None) -> None:
     """
     if token != get_settings().ADMIN_TOKEN:
         raise HTTPException(status_code=403, detail="Invalid admin token")
+
+
+def require_admin(
+    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+) -> None:
+    """Dependency form of :func:`_require_admin`.
+
+    FastAPI resolves dependencies before validating the request body, so a bad
+    or missing token always yields 403 even when the body is malformed.
+    """
+    _require_admin(x_admin_token)
 
 
 @router.get("/health")
@@ -336,17 +350,17 @@ def assign_team_to_player(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/players/{player_id}/active", response_model=Player, status_code=200)
-def set_player_active_route(
-    player_id: str,
-    payload: PlayerActiveUpdate,
-    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
-) -> Player:
+@router.post(
+    "/players/{player_id}/active",
+    response_model=Player,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
+def set_player_active_route(player_id: str, payload: PlayerActiveUpdate) -> Player:
     """Enable or disable a player (admin only).
 
     Inactive players stay in the history but are excluded from scheduling.
     """
-    _require_admin(x_admin_token)
     player = set_player_active(player_id, payload.active)
     if player is None:
         raise HTTPException(status_code=404, detail="Player not found")
@@ -356,19 +370,20 @@ def set_player_active_route(
 # ── Admin ─────────────────────────────────────────────────────────────
 
 
-@router.post("/admin/mode", response_model=HeatInfo, status_code=200)
-def admin_set_mode(
-    payload: dict[str, str],
-    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
-) -> HeatInfo:
+@router.post(
+    "/admin/mode",
+    response_model=HeatInfo,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
+def admin_set_mode(payload: ModeUpdate) -> HeatInfo:
     """Switch between ``fixed`` and ``shuffled`` mode (admin only).
 
     Wipes every match and all heat state, keeps players and fixed teams, and
     resets ALL settings to the target mode's defaults. Unknown mode -> 400.
     """
-    _require_admin(x_admin_token)
     try:
-        heat_info, _deleted = switch_mode(payload.get("mode", ""))
+        heat_info, _deleted = switch_mode(payload.mode)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return heat_info
@@ -590,27 +605,29 @@ def set_max_cups_route(
     return set_max_cups(count)
 
 
-@router.post("/heat/appg-min-games", response_model=HeatInfo, status_code=200)
-def set_appg_min_games_route(
-    payload: dict[str, int],
-    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
-) -> HeatInfo:
+@router.post(
+    "/heat/appg-min-games",
+    response_model=HeatInfo,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
+def set_appg_min_games_route(payload: AppgMinGamesUpdate) -> HeatInfo:
     """Set how many games a player needs before an APPG is shown (admin only)."""
-    _require_admin(x_admin_token)
-    count = payload.get("count")
+    count = payload.count
     if count is None or count < 1:
         raise HTTPException(status_code=400, detail="APPG minimum games must be at least 1")
     return set_appg_min_games(count)
 
 
-@router.post("/heat/vote-threshold", response_model=HeatInfo, status_code=200)
-def set_vote_threshold_route(
-    payload: dict[str, int],
-    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
-) -> HeatInfo:
+@router.post(
+    "/heat/vote-threshold",
+    response_model=HeatInfo,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
+def set_vote_threshold_route(payload: VoteThresholdUpdate) -> HeatInfo:
     """Set the vote-to-start threshold as a percentage, 1-100 (admin only)."""
-    _require_admin(x_admin_token)
-    pct = payload.get("pct")
+    pct = payload.pct
     if pct is None or not 1 <= pct <= 100:
         raise HTTPException(status_code=400, detail="Vote threshold must be between 1 and 100")
     return set_vote_threshold_pct(pct)

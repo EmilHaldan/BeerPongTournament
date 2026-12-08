@@ -234,11 +234,7 @@ def test_upload_csv_happy_path() -> None:
     )
     client.post("/heat/set", json={"heat": 7}, headers=ADMIN)
 
-    csv_content = (
-        "team_name,member1,member2,member3\n"
-        "Alpha,Alice,Bob,Carol\n"
-        "Bravo,Dave,Eve\n"
-    )
+    csv_content = "team_name,member1,member2,member3\nAlpha,Alice,Bob,Carol\nBravo,Dave,Eve\n"
     resp = _upload(csv_content)
 
     assert resp.status_code == 200
@@ -306,11 +302,7 @@ def test_upload_csv_malformed_rows_rejected() -> None:
 
 def test_upload_csv_duplicate_team_name_rejected() -> None:
     """Two rows with the same normalised team name → 400."""
-    csv_content = (
-        "team_name,member1,member2\n"
-        "Alpha,Alice,Bob\n"
-        "ALPHA,Carol,Dave\n"
-    )
+    csv_content = "team_name,member1,member2\nAlpha,Alice,Bob\nALPHA,Carol,Dave\n"
     resp = _upload(csv_content)
 
     assert resp.status_code == 400

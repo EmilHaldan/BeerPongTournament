@@ -85,6 +85,31 @@ class LeaderboardEntry(BaseModel):
     total_matches: int = 0
 
 
+class PlayerLeaderboardEntry(BaseModel):
+    """One row of the per-player leaderboard (shuffled mode).
+
+    ``total_points`` per game is the player's team cups plus 1 for a win / minus 1 for a
+    loss (ties: cups only). ``appg`` (average points per game) is ``None`` until the player
+    has reached ``appg_min_games`` games. ``min_cups`` / ``max_cups`` are ``None`` when the
+    player has no games yet.
+    """
+
+    player_id: str
+    name: str
+    active: bool = True
+    games: int = 0
+    wins: int = 0
+    losses: int = 0
+    total_cups: int = 0
+    total_points: int = 0
+    appg: float | None = None
+    wins_per_game: float = 0.0
+    avg_cups: float = 0.0
+    min_cups: int | None = None
+    max_cups: int | None = None
+    distinct_partners: int = 0
+
+
 class HeatState(BaseModel):
     """Persisted state tracking the current heat number and game settings."""
 

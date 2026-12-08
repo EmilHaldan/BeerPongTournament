@@ -25,18 +25,14 @@ function _matchupKey(a, b) {
     else expandedMatchups.add(key);
     syncExpandedCards(container);
   };
+  // Each card's header is a real <button>: click, Enter and Space all arrive as a
+  // click on it, so no key handling is needed. The stats panel is a sibling and
+  // does not toggle when clicked (text can be selected / read there).
   container.addEventListener("click", (e) => {
-    const card = e.target.closest(".matchup-card");
-    if (!card || !container.contains(card)) return;
-    toggleCard(card);
-  });
-  // The cards are role="button": Enter and Space must work too.
-  container.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" && e.key !== " ") return;
-    const card = e.target.closest(".matchup-card");
-    if (!card || card !== e.target || !container.contains(card)) return;
-    e.preventDefault();
-    toggleCard(card);
+    const toggle = e.target.closest(".matchup-toggle");
+    if (!toggle || !container.contains(toggle)) return;
+    const card = toggle.closest(".matchup-card");
+    if (card) toggleCard(card);
   });
 })();
 
@@ -608,6 +604,8 @@ async function loadMatches() {
 }
 
 function renderMatches(matches) {
+  // Shuffled rows resolve their players from ids: make sure the names are loaded.
+  if (isShuffledMode()) ensurePlayerStats();
   const tbody = document.getElementById("matches-body");
   if (matches.length === 0) {
     tbody.innerHTML = '<tr><td colspan="6" class="empty-msg">No matches yet</td></tr>';
@@ -870,8 +868,8 @@ function startHeatPolling() {
     loadHeatInfo();
     if (isShuffledMode()) {
       // Tile stats come from the player leaderboard, which changes only when a
-      // score lands: a slower refresh is plenty.
-      if (tick % STATS_REFRESH_TICKS === 0) loadPlayerStats().then(rerenderShuffledHeat);
+      // score lands: a slower refresh is plenty, and only while the tiles show.
+      refreshStatsOnPollTick(tick);
       return;
     }
     // Refresh matches cache each tick so _teamCupStats has real numbers —
@@ -1072,23 +1070,31 @@ function renderFixedHeat(heatInfo) {
         const redMembers = renderMembers(redName);
         const blueMembers = renderMembers(blueName);
         return `
-    <div class="matchup-card ${recordedClass} ${winnerClass}" role="button" tabindex="0" aria-expanded="false" data-expanded="false" data-matchup-key="${escapeHtml(matchupKey)}">
-      <div class="matchup-team red-side">
-        <div class="matchup-name-row"><span class="matchup-name">${escapeHtml(redName)}</span></div>
-        <div class="matchup-members">${redMembers}</div>
-        <span class="matchup-pts">${redPts} pts</span>
-        <div class="matchup-team-stats">${renderStats(redStats)}</div>
-      </div>
-      <div class="matchup-center">
-        <div class="matchup-table">Table ${tableNumber}</div>
-        <div class="matchup-vs">VS</div>
-        ${scoreText}
-      </div>
-      <div class="matchup-team blue-side">
-        <div class="matchup-name-row"><span class="matchup-name">${escapeHtml(blueName)}</span></div>
-        <div class="matchup-members">${blueMembers}</div>
-        <span class="matchup-pts">${bluePts} pts</span>
-        <div class="matchup-team-stats">${renderStats(blueStats)}</div>
+    <div class="matchup-card ${recordedClass} ${winnerClass}" data-expanded="false" data-matchup-key="${escapeHtml(matchupKey)}">
+      <button type="button" class="matchup-toggle" aria-expanded="false" aria-controls="${panelId("fixed", idx)}" data-matchup-key="${escapeHtml(matchupKey)}">
+        <span class="matchup-team red-side">
+          <span class="matchup-name-row"><span class="matchup-name">${escapeHtml(redName)}</span></span>
+          <span class="matchup-pts">${redPts} pts</span>
+        </span>
+        <span class="matchup-center">
+          <span class="matchup-table">Table ${tableNumber}</span>
+          <span class="matchup-vs">VS</span>
+          ${scoreText}
+        </span>
+        <span class="matchup-team blue-side">
+          <span class="matchup-name-row"><span class="matchup-name">${escapeHtml(blueName)}</span></span>
+          <span class="matchup-pts">${bluePts} pts</span>
+        </span>
+      </button>
+      <div class="matchup-panel fixed-panel" id="${panelId("fixed", idx)}">
+        <div class="matchup-team-detail">
+          <div class="matchup-members">${redMembers}</div>
+          <div class="matchup-team-stats">${renderStats(redStats)}</div>
+        </div>
+        <div class="matchup-team-detail">
+          <div class="matchup-members">${blueMembers}</div>
+          <div class="matchup-team-stats">${renderStats(blueStats)}</div>
+        </div>
       </div>
     </div>`;
       }

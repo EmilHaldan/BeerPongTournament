@@ -32,6 +32,9 @@
     <!-- Scoreboard tab -->
     <section id="tab-scoreboard" class="tab-content">
       <h2>Leaderboard</h2>
+      <!-- Only while the tournament mode is still unknown (first /heat sync pending or failed) -->
+      <p class="mode-unknown-only when-connecting" role="status">Connecting to the server&hellip;</p>
+      <p class="mode-unknown-only when-failed" role="status">Couldn&rsquo;t load the leaderboard yet. Still trying&hellip;</p>
       <table id="leaderboard-table" class="fixed-only">
         <thead>
           <tr>

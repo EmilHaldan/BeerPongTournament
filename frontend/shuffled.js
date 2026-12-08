@@ -38,26 +38,35 @@ function setHtmlIfChanged(el, html) {
 }
 
 // Re-apply the expanded/collapsed state of every tile from `expandedMatchups`.
+// The card carries `data-expanded` (drives the CSS); the real <button> inside it
+// carries `aria-expanded`, and the stats panel is only visible when expanded.
 function syncExpandedCards(container) {
   container.querySelectorAll(".matchup-card[data-matchup-key]").forEach((card) => {
     const isExpanded = expandedMatchups.has(card.dataset.matchupKey);
     card.setAttribute("data-expanded", isExpanded ? "true" : "false");
-    card.setAttribute("aria-expanded", isExpanded ? "true" : "false");
+    const toggle = card.querySelector(".matchup-toggle");
+    if (toggle) toggle.setAttribute("aria-expanded", isExpanded ? "true" : "false");
   });
 }
 
 // Single write path for #heat-matchups (fixed and shuffled): skips identical
-// renders and puts keyboard focus back on the tile that had it.
+// renders and puts keyboard focus back on the toggle button that had it.
 function commitHeatHtml(container, html) {
   const active = document.activeElement;
-  const focusKey = active && container.contains(active) ? active.dataset.matchupKey : null;
+  const hadFocus = !!active && container.contains(active);
+  const focusKey = hadFocus ? active.dataset.matchupKey : null;
   const changed = setHtmlIfChanged(container, html);
   syncExpandedCards(container);
   if (changed && focusKey) {
-    const cards = [...container.querySelectorAll(".matchup-card")];
-    const again = cards.find((c) => c.dataset.matchupKey === focusKey);
+    const toggles = [...container.querySelectorAll(".matchup-toggle")];
+    const again = toggles.find((t) => t.dataset.matchupKey === focusKey);
     if (again) again.focus({ preventScroll: true });
   }
+}
+
+// ids for aria-controls: positional (team names are user input), unique per list.
+function panelId(prefix, index) {
+  return `${prefix}-panel-${index}`;
 }
 
 function formatDecimal(value) {
@@ -83,9 +92,9 @@ function playerNamesHtml(names, extraClass) {
     .join('<span class="amp"> &amp; </span>');
 }
 
-// "Alice & Bob" -> ["Alice", "Bob"]. A name containing " & " itself splits into
-// the wrong number of parts; then the whole string is kept as one (still safe,
-// just not individually highlightable).
+// "Alice & Bob" -> ["Alice", "Bob"]. Only a fallback: a name containing " & "
+// itself splits into the wrong number of parts; then the whole string is kept as
+// one (still safe, just not individually highlightable).
 function splitTeamName(teamName, expectedCount) {
   const parts = String(teamName).split(TEAM_SEPARATOR);
   return expectedCount > 0 && parts.length === expectedCount ? parts : [String(teamName)];
@@ -98,10 +107,17 @@ function nameForPlayerId(playerId) {
   return fromRoster || null;
 }
 
-// [{id, name}] in the display order of the server's team name. `id` is null
-// when it cannot be matched safely (then that player simply has no stats).
+// [{id, name}] in the display order of the server's team name. The ids are the
+// source of truth: the server builds `*_player_ids` in the same order as the names
+// in the "A & B" label, so a player whose own name contains " & " still resolves
+// to one entry. Only when an id cannot be resolved (roster/stats not loaded yet)
+// does this fall back to splitting the label; `id` is then null where it cannot
+// be matched safely (that player simply has no stats).
 function resolveTeamPlayers(teamName, playerIds) {
   const ids = playerIds || [];
+  const resolved = ids.map((id) => ({ id, name: nameForPlayerId(id) }));
+  if (resolved.length > 0 && resolved.every((p) => p.name !== null)) return resolved;
+
   const parts = splitTeamName(teamName, ids.length);
   if (parts.length === ids.length) {
     const remaining = [...ids];
@@ -113,13 +129,16 @@ function resolveTeamPlayers(teamName, playerIds) {
   return [{ id: null, name: String(teamName) }];
 }
 
+function teamPlayerNames(teamName, playerIds) {
+  return resolveTeamPlayers(teamName, playerIds).map((p) => p.name);
+}
+
 function matchupHasPlayer(matchup, playerName) {
   if (!playerName) return false;
-  const names = [
-    ...splitTeamName(matchup.team1_name, (matchup.team1_player_ids || []).length),
-    ...splitTeamName(matchup.team2_name, (matchup.team2_player_ids || []).length),
-  ];
-  return names.includes(playerName);
+  return [
+    ...teamPlayerNames(matchup.team1_name, matchup.team1_player_ids),
+    ...teamPlayerNames(matchup.team2_name, matchup.team2_player_ids),
+  ].includes(playerName);
 }
 
 // Called with every HeatInfo (via syncMode).
@@ -137,7 +156,7 @@ function resetShuffledState() {
   shuffledState.registerHeat = null;
   shuffledState.registerTable = null;
   shuffledState.pickerSignature = "";
-  if (isShuffledMode()) loadPlayerStats().then(rerenderShuffledHeat);
+  if (isShuffledMode()) loadPlayerStats().then(rerenderShuffledViews);
 }
 
 // ── Player stats (GET /leaderboard/players) ──────────────────────────
@@ -173,8 +192,21 @@ async function loadPlayerStats() {
 function ensurePlayerStats() {
   const st = shuffledState.stats;
   if (st.status === "idle" && !shuffledState.statsInFlight) {
-    loadPlayerStats().then(rerenderShuffledHeat);
+    loadPlayerStats().then(rerenderShuffledViews);
   }
+}
+
+// The stats are only polled while the tiles can be seen.
+function isHeatTabVisible() {
+  const tab = document.getElementById("tab-nextheat");
+  return !!tab && tab.classList.contains("active");
+}
+
+// Called from the heat poll: refresh the tile stats every few ticks, but only
+// while the Heat tab is showing (the Admin tab shares the poll).
+function refreshStatsOnPollTick(tick) {
+  if (!isShuffledMode() || !isHeatTabVisible()) return;
+  if (tick % STATS_REFRESH_TICKS === 0) loadPlayerStats().then(rerenderShuffledViews);
 }
 
 // ── Heat tab: one tile per table ─────────────────────────────────────
@@ -230,24 +262,28 @@ function shuffledTileHtml(matchup, index, heatNumber) {
   const scoreText = matchup.recorded
     ? `<span class="matchup-score">${matchup.team1_score} – ${matchup.team2_score}</span>`
     : '<span class="matchup-score pending">Not scored</span>';
+  // Phrasing content only inside the <button>, hence the spans.
   const side = (players, sideClass) => `
-        <div class="matchup-team ${sideClass}">
-          <div class="tile-players">${playerNamesHtml(
+        <span class="matchup-team ${sideClass}">
+          <span class="tile-players">${playerNamesHtml(
             players.map((p) => p.name),
             "tile-player",
-          )}</div>
-        </div>`;
+          )}</span>
+        </span>`;
+  const controls = panelId("tile", index);
+  const safeKey = escapeHtml(key);
   return `
-    <div class="matchup-card shuffled-tile ${recordedClass} ${winnerClass}" role="button" tabindex="0"
-      aria-expanded="false" data-expanded="false" data-matchup-key="${escapeHtml(key)}">
-      <div class="tile-main">${side(left, "red-side")}
-        <div class="matchup-center">
-          <div class="tile-table">Table ${table}</div>
-          <div class="matchup-vs">VS</div>
+    <div class="matchup-card shuffled-tile ${recordedClass} ${winnerClass}"
+      data-expanded="false" data-matchup-key="${safeKey}">
+      <button type="button" class="matchup-toggle tile-main" aria-expanded="false"
+        aria-controls="${controls}" data-matchup-key="${safeKey}">${side(left, "red-side")}
+        <span class="matchup-center">
+          <span class="tile-table">Table ${table}</span>
+          <span class="matchup-vs">VS</span>
           ${scoreText}
-        </div>${side(right, "blue-side")}
-      </div>
-      <div class="tile-stats">
+        </span>${side(right, "blue-side")}
+      </button>
+      <div class="matchup-panel tile-stats" id="${controls}">
         ${statsNoteHtml()}
         <div class="tile-stats-grid">
           <div class="tile-stats-col">${left.map(playerStatCardHtml).join("")}</div>
@@ -296,6 +332,15 @@ function renderShuffledHeat(heatInfo) {
   renderShuffledSittingOut(heatInfo);
 }
 
+// Stats arrived: names that could not be resolved from ids yet (History) and the
+// tiles are redrawn from the cache.
+function rerenderShuffledViews() {
+  rerenderShuffledHeat();
+  if (isShuffledMode() && Array.isArray(matchesCache) && matchesCache.length > 0) {
+    renderMatches(matchesCache);
+  }
+}
+
 // Stats arrived (or the roster changed): redraw the current tiles from cache.
 function rerenderShuffledHeat() {
   const info = shuffledState.heatInfo;
@@ -313,7 +358,7 @@ function nextTeamHtml(matchupTeamName, playerIds, isShuffled) {
       matchupTeamName,
     )}</span>`;
   }
-  const names = splitTeamName(matchupTeamName, (playerIds || []).length);
+  const names = teamPlayerNames(matchupTeamName, playerIds);
   return `<span class="next-team">${playerNamesHtml(names)}</span>`;
 }
 
@@ -416,7 +461,7 @@ function renderRegisterLineup() {
     setHtmlIfChanged(two, hint);
     return;
   }
-  const names = (teamName, ids) => playerNamesHtml(splitTeamName(teamName, (ids || []).length));
+  const names = (teamName, ids) => playerNamesHtml(teamPlayerNames(teamName, ids));
   setHtmlIfChanged(one, names(picked.m.team1_name, picked.m.team1_player_ids));
   setHtmlIfChanged(two, names(picked.m.team2_name, picked.m.team2_player_ids));
 }
@@ -585,7 +630,7 @@ function renderPlayerLeaderboard() {
 function historyTeamHtml(teamName, playerIds) {
   const ids = playerIds || [];
   if (ids.length === 0) return escapeHtml(teamName);
-  return playerNamesHtml(splitTeamName(teamName, ids.length));
+  return playerNamesHtml(teamPlayerNames(teamName, ids));
 }
 
 // ── "Playing as" line on the Players tab ─────────────────────────────

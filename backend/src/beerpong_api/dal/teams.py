@@ -295,9 +295,7 @@ def _parse_and_validate_csv(content: str) -> tuple[list[tuple[str, list[str]]], 
             errors.append(
                 ImportError(
                     row=idx,
-                    reason=(
-                        f"row has {len(cells)} column(s); expected team name + 2-3 members"
-                    ),
+                    reason=(f"row has {len(cells)} column(s); expected team name + 2-3 members"),
                 )
             )
             continue
@@ -326,9 +324,7 @@ def _parse_and_validate_csv(content: str) -> tuple[list[tuple[str, list[str]]], 
 
         normalized_team = normalize_name(team_name_raw)
         if normalized_team in seen_team_names:
-            errors.append(
-                ImportError(row=idx, reason=f"duplicate team name '{normalized_team}'")
-            )
+            errors.append(ImportError(row=idx, reason=f"duplicate team name '{normalized_team}'"))
             continue
 
         normalized_members = [normalize_name(m) for m in members_raw]
@@ -346,9 +342,7 @@ def _parse_and_validate_csv(content: str) -> tuple[list[tuple[str, list[str]]], 
     return (valid, [])
 
 
-def replace_all_teams_and_players_from_csv(
-    content: str, *, dry_run: bool
-) -> ImportSummary:
+def replace_all_teams_and_players_from_csv(content: str, *, dry_run: bool) -> ImportSummary:
     """Full-replacement CSV import.
 
     Strict validation first: any malformed row aborts the whole import and the

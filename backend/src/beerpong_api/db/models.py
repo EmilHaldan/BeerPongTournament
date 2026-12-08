@@ -3,9 +3,26 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
+
+# ---------------------------------------------------------------------------
+# Tournament mode + per-mode defaults (single source of truth)
+# ---------------------------------------------------------------------------
+
+TournamentMode = Literal["fixed", "shuffled"]
+TOURNAMENT_MODES: tuple[TournamentMode, ...] = ("fixed", "shuffled")
+
+# A fresh / empty state container starts in Shuffled mode.
+DEFAULT_MODE: TournamentMode = "shuffled"
+DEFAULT_TIMER_SECONDS = 600  # 10 minutes, both modes
+DEFAULT_MAX_CUPS = 6  # both modes
+DEFAULT_APPG_MIN_GAMES = 3
+DEFAULT_VOTE_THRESHOLD_PCT = 50
+# Tables differ per mode: Shuffled plays on one table, Fixed on three.
+DEFAULT_TABLES_BY_MODE: dict[TournamentMode, int] = {"shuffled": 1, "fixed": 3}
 
 # ---------------------------------------------------------------------------
 # Request / response models
@@ -17,12 +34,23 @@ class MatchCreate(BaseModel):
 
     team1_name: str = Field(..., min_length=1, max_length=100, description="Name of team 1")
     team2_name: str = Field(..., min_length=1, max_length=100, description="Name of team 2")
-    team1_score: int = Field(..., ge=0, description="Score of team 1 (upper bound enforced server-side)")
-    team2_score: int = Field(..., ge=0, description="Score of team 2 (upper bound enforced server-side)")
+    team1_score: int = Field(
+        ..., ge=0, description="Score of team 1 (upper bound enforced server-side)"
+    )
+    team2_score: int = Field(
+        ..., ge=0, description="Score of team 2 (upper bound enforced server-side)"
+    )
     heat: int = Field(1, ge=0, description="Heat count for the match")
     phase: str = Field(
         default="regular",
         description="Tournament phase at match time (regular | semifinals | finals)",
+    )
+    table: int | None = Field(default=None, ge=1, description="Table the match was played on")
+    team1_player_ids: list[str] = Field(
+        default_factory=list, description="Player ids on team 1 (shuffled mode; empty in fixed)"
+    )
+    team2_player_ids: list[str] = Field(
+        default_factory=list, description="Player ids on team 2 (shuffled mode; empty in fixed)"
     )
 
 
@@ -39,6 +67,9 @@ class MatchResult(BaseModel):
     team2_score: int
     heat: int = 1
     phase: str = "regular"
+    table: int | None = None
+    team1_player_ids: list[str] = Field(default_factory=list)
+    team2_player_ids: list[str] = Field(default_factory=list)
     tournament_id: str = Field(default="default", alias="tournamentId")
 
     model_config = {"populate_by_name": True}
@@ -62,9 +93,12 @@ class HeatState(BaseModel):
     stored_matchups: list[HeatMatchup] = []
     sitting_out: list[str] = []
     heat_timer_started_at: str | None = None
-    timer_duration: int = 480
-    tables: int = 8
-    max_cups: int = 6
+    timer_duration: int = DEFAULT_TIMER_SECONDS
+    tables: int = DEFAULT_TABLES_BY_MODE[DEFAULT_MODE]
+    max_cups: int = DEFAULT_MAX_CUPS
+    mode: TournamentMode = DEFAULT_MODE
+    appg_min_games: int = DEFAULT_APPG_MIN_GAMES
+    vote_threshold_pct: int = DEFAULT_VOTE_THRESHOLD_PCT
     phase: str = "regular"
     knockout_seeds: list[str] = []
     frozen: bool = False
@@ -84,6 +118,9 @@ class HeatMatchup(BaseModel):
     team2_score: int | None = None
     recorded: bool = False
     winner: str | None = None
+    table: int | None = None
+    team1_player_ids: list[str] = []
+    team2_player_ids: list[str] = []
 
 
 class HeatInfo(BaseModel):
@@ -94,15 +131,26 @@ class HeatInfo(BaseModel):
     teams_recorded: list[str] = []
     teams_not_recorded: list[str] = []
     teams_sitting_out: list[str] = []
-    timer_duration: int = 480
+    timer_duration: int = DEFAULT_TIMER_SECONDS
     timer_started_at: str | None = None
-    tables: int = 8
-    max_cups: int = 6
+    tables: int = DEFAULT_TABLES_BY_MODE[DEFAULT_MODE]
+    max_cups: int = DEFAULT_MAX_CUPS
+    mode: TournamentMode = DEFAULT_MODE
+    appg_min_games: int = DEFAULT_APPG_MIN_GAMES
+    vote_threshold_pct: int = DEFAULT_VOTE_THRESHOLD_PCT
     phase: str = "regular"
     knockout_seeds: list[str] = []
     frozen: bool = False
     wrap_up_allowed: bool = False
     knockout_allowed: bool = False
+    # Inert placeholders for later stories (shuffle forecast, voting, knockout
+    # warning). Always at their defaults until those stories populate them.
+    next_matchups: list[HeatMatchup] = []
+    next_sitting_out: list[str] = []
+    cooldown_ends_at: str | None = None
+    votes: list[str] = []
+    votes_required: int = 0
+    knockout_warning: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -168,6 +216,7 @@ class Player(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
     name: str
     team_id: str | None = None
+    active: bool = True
     created_at: str = Field(
         default_factory=lambda: datetime.now(UTC).isoformat(),
     )
@@ -176,10 +225,34 @@ class Player(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class PlayerActiveUpdate(BaseModel):
+    """Payload for enabling / disabling a player (excluded from scheduling when inactive)."""
+
+    active: bool
+
+
 class PlayerTeamAssignment(BaseModel):
     """Payload for assigning (or un-assigning) a player to/from a team."""
 
     team_id: str | None = None
+
+
+class ModeUpdate(BaseModel):
+    """Payload for switching tournament mode. Unknown / missing mode is rejected with 400."""
+
+    mode: str = ""
+
+
+class AppgMinGamesUpdate(BaseModel):
+    """Payload for the APPG minimum-games setting. Out-of-range / missing count -> 400."""
+
+    count: int | None = None
+
+
+class VoteThresholdUpdate(BaseModel):
+    """Payload for the vote-to-start threshold percentage. Out-of-range / missing -> 400."""
+
+    pct: int | None = None
 
 
 # ---------------------------------------------------------------------------

@@ -1,12 +1,25 @@
 """Tests for the /heat endpoints."""
 
+import pytest
 from fastapi.testclient import TestClient
 
+from beerpong_api.dal.heat import _save_heat_state  # pyright: ignore[reportPrivateUsage]
+from beerpong_api.db.models import HeatState
 from beerpong_api.main import app
 from beerpong_api.settings import get_settings
 
 client = TestClient(app)
 ADMIN_TOKEN = get_settings().ADMIN_TOKEN
+
+# The scheduler tests in this module exercise the fixed-teams flow on a roomy
+# 8-table setup, so they start from an explicit fixed-mode state rather than
+# the fresh-state default (shuffled, 1 table). Defaults are covered in test_mode_settings.py.
+_LEGACY_FIXED_TABLES = 8
+
+
+@pytest.fixture(autouse=True)
+def _fixed_mode_state(_fake_db: object) -> None:
+    _save_heat_state(HeatState(mode="fixed", tables=_LEGACY_FIXED_TABLES))
 
 
 def _register_team(name: str, members: list[str]) -> None:
@@ -248,12 +261,12 @@ def test_set_tables_rejects_zero_or_negative() -> None:
 
 
 def test_get_heat_exposes_tables() -> None:
-    """GET /heat should expose the tables field with default 8."""
+    """GET /heat should expose the persisted tables value."""
     resp = client.get("/heat")
     assert resp.status_code == 200
     data = resp.json()
     assert "tables" in data
-    assert data["tables"] == 8
+    assert data["tables"] == _LEGACY_FIXED_TABLES
 
 
 def test_heat_shows_recorded_status() -> None:

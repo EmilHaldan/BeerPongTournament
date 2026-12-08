@@ -5,20 +5,24 @@ All routes delegate to DAL functions – they never access the DB client directl
 
 from __future__ import annotations
 
-from fastapi import APIRouter, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
 
 from beerpong_api.dal.heat import (
     advance_heat,
     get_heat_info,
+    get_mode,
     is_frozen,
     reset_tournament,
+    set_appg_min_games,
     set_frozen,
     set_heat,
     set_max_cups,
     set_tables,
     set_timer_duration,
+    set_vote_threshold_pct,
     start_heat_timer,
     start_knockout,
+    switch_mode,
 )
 from beerpong_api.dal.leaderboard import compute_leaderboard
 from beerpong_api.dal.matches import (
@@ -29,10 +33,12 @@ from beerpong_api.dal.matches import (
     reset_matches,
 )
 from beerpong_api.dal.players import (
+    PlayerHasMatchesError,
     assign_player_to_team,
     create_player,
     delete_player,
     list_players,
+    set_player_active,
     wipe_all_players,
 )
 from beerpong_api.dal.teams import (
@@ -44,16 +50,20 @@ from beerpong_api.dal.teams import (
     wipe_all_teams,
 )
 from beerpong_api.db.models import (
+    AppgMinGamesUpdate,
     HeatInfo,
     ImportSummary,
     LeaderboardEntry,
     MatchCreate,
     MatchResult,
+    ModeUpdate,
     Player,
+    PlayerActiveUpdate,
     PlayerCreate,
     PlayerTeamAssignment,
     Team,
     TeamCreate,
+    VoteThresholdUpdate,
 )
 from beerpong_api.settings import get_settings
 
@@ -62,6 +72,27 @@ router = APIRouter()
 # 256 KiB upload cap for the CSV uploader — rejects obvious wrong-file cases
 # (photos, Excel binaries) while leaving ample headroom for large rosters.
 _MAX_UPLOAD_BYTES = 256 * 1024
+
+
+def _require_admin(token: str | None) -> None:
+    """Raise 403 unless ``token`` matches the configured admin token.
+
+    Used by the newer admin routes: a missing ``X-Admin-Token`` header is
+    treated the same as a wrong one (403) instead of FastAPI's default 422.
+    """
+    if token != get_settings().ADMIN_TOKEN:
+        raise HTTPException(status_code=403, detail="Invalid admin token")
+
+
+def require_admin(
+    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+) -> None:
+    """Dependency form of :func:`_require_admin`.
+
+    FastAPI resolves dependencies before validating the request body, so a bad
+    or missing token always yields 403 even when the body is malformed.
+    """
+    _require_admin(x_admin_token)
 
 
 @router.get("/health")
@@ -283,12 +314,17 @@ def remove_player(
     """Delete a player by ID (admin only).
 
     If the player is on a team, their id is removed from that team's
-    ``member_ids`` before the player document is deleted.
+    ``member_ids`` before the player document is deleted. Returns 409 when the
+    player is referenced by any recorded match — disable them instead.
     """
     settings = get_settings()
     if x_admin_token != settings.ADMIN_TOKEN:
         raise HTTPException(status_code=403, detail="Invalid admin token")
-    if not delete_player(player_id):
+    try:
+        deleted = delete_player(player_id)
+    except PlayerHasMatchesError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not deleted:
         raise HTTPException(status_code=404, detail="Player not found")
     return {"status": "deleted", "id": player_id}
 
@@ -314,7 +350,43 @@ def assign_team_to_player(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.post(
+    "/players/{player_id}/active",
+    response_model=Player,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
+def set_player_active_route(player_id: str, payload: PlayerActiveUpdate) -> Player:
+    """Enable or disable a player (admin only).
+
+    Inactive players stay in the history but are excluded from scheduling.
+    """
+    player = set_player_active(player_id, payload.active)
+    if player is None:
+        raise HTTPException(status_code=404, detail="Player not found")
+    return player
+
+
 # ── Admin ─────────────────────────────────────────────────────────────
+
+
+@router.post(
+    "/admin/mode",
+    response_model=HeatInfo,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
+def admin_set_mode(payload: ModeUpdate) -> HeatInfo:
+    """Switch between ``fixed`` and ``shuffled`` mode (admin only).
+
+    Wipes every match and all heat state, keeps players and fixed teams, and
+    resets ALL settings to the target mode's defaults. Unknown mode -> 400.
+    """
+    try:
+        heat_info, _deleted = switch_mode(payload.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return heat_info
 
 
 @router.post("/admin/reset", status_code=200)
@@ -491,8 +563,9 @@ def set_tables_route(
 ) -> HeatInfo:
     """Set the number of physical tables available (admin only).
 
-    Rejects counts below 1 or counts too low to prevent a team from sitting
-    out two heats in a row (``count * 4 < len(team_names)``). Each heat seats
+    Rejects counts below 1 or, in fixed mode only, counts too low to prevent a
+    team from sitting out two heats in a row (``count * 4 < len(team_names)``).
+    Each heat seats
     ``2 * count`` teams; sitters total ``teams - 2 * count``. For every sitter
     to fit in the next heat, we need ``sitters <= 2 * count``, i.e.
     ``teams <= 4 * count``.
@@ -503,7 +576,9 @@ def set_tables_route(
     count = payload.get("count")
     if count is None or count < 1:
         raise HTTPException(status_code=400, detail="Tables count must be at least 1")
-    team_names = get_team_names()
+    # The sit-out rule only makes sense for fixed teams; shuffled mode seats
+    # individual players, so any count >= 1 is accepted there.
+    team_names = get_team_names() if get_mode() == "fixed" else []
     if count * 4 < len(team_names):
         raise HTTPException(
             status_code=400,
@@ -528,6 +603,34 @@ def set_max_cups_route(
     if count is None or count < 1:
         raise HTTPException(status_code=400, detail="Max cups must be at least 1")
     return set_max_cups(count)
+
+
+@router.post(
+    "/heat/appg-min-games",
+    response_model=HeatInfo,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
+def set_appg_min_games_route(payload: AppgMinGamesUpdate) -> HeatInfo:
+    """Set how many games a player needs before an APPG is shown (admin only)."""
+    count = payload.count
+    if count is None or count < 1:
+        raise HTTPException(status_code=400, detail="APPG minimum games must be at least 1")
+    return set_appg_min_games(count)
+
+
+@router.post(
+    "/heat/vote-threshold",
+    response_model=HeatInfo,
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
+def set_vote_threshold_route(payload: VoteThresholdUpdate) -> HeatInfo:
+    """Set the vote-to-start threshold as a percentage, 1-100 (admin only)."""
+    pct = payload.pct
+    if pct is None or not 1 <= pct <= 100:
+        raise HTTPException(status_code=400, detail="Vote threshold must be between 1 and 100")
+    return set_vote_threshold_pct(pct)
 
 
 @router.post("/heat/frozen", response_model=HeatInfo, status_code=200)

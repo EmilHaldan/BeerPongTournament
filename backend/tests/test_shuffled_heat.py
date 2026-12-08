@@ -998,11 +998,11 @@ def test_delete_player_after_setting_inactive_and_reshuffling_is_allowed() -> No
     assert resp.status_code == 200
 
 
-def test_start_knockout_in_shuffled_mode_is_rejected() -> None:
+def test_start_knockout_without_ranked_players_returns_400_with_the_reason() -> None:
     _add_players(8)
 
     resp = client.post("/admin/start-knockout", headers=ADMIN)
 
     assert resp.status_code == 400
-    assert resp.json()["detail"] == "1v1 knockout not available yet"
+    assert "at least 4 active players with an APPG" in resp.json()["detail"]
     assert _heat()["phase"] == "regular"

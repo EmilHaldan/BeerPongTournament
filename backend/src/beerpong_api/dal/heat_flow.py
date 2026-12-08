@@ -197,7 +197,7 @@ def on_score_removed() -> None:
 # ---------------------------------------------------------------------------
 
 
-def auto_advance_if_due() -> bool:
+def auto_advance_if_due(snapshot: HeatState | None = None) -> bool:
     """Advance the shuffled heat if its cooldown has passed; True when this call did it.
 
     Guarded: the advance applies only while the heat observed here is still the
@@ -207,13 +207,16 @@ def auto_advance_if_due() -> bool:
 
     Also self-heals a finished heat that has no cooldown (``on_score_recorded`` gave
     up after losing the etag race): the cooldown is started here instead.
+
+    ``snapshot`` is a heat state the caller just read (a poll shares one read between its
+    self-healing steps); every write re-reads and guards against the latest state anyway.
     """
     from beerpong_api.dal.heat import (
         _get_heat_state,  # pyright: ignore[reportPrivateUsage]
         _update_state_if,  # pyright: ignore[reportPrivateUsage]
     )
 
-    snapshot = _get_heat_state()
+    snapshot = _get_heat_state() if snapshot is None else snapshot
     if snapshot.cooldown_ends_at is None:
         # No-op unless the heat is finished (and was not rewound onto by an admin).
         _start_cooldown_if_finished(snapshot, healing=True)
@@ -253,7 +256,7 @@ def cast_vote(player_id: str, vote: bool) -> HeatInfo:
     """Record (or withdraw) ``player_id``'s vote to start the current heat.
 
     Raises ``VotingError`` (HTTP 400): not shuffled mode, player not in the current
-    heat, or the heat is cooling down. Raises ``UnknownPlayerError`` (404) for an
+    heat, the tournament is complete, or the heat is cooling down. Raises ``UnknownPlayerError`` (404) for an
     unknown player. Once the heat timer is running further votes are ignored.
     The deciding vote starts the timer.
     """
@@ -269,6 +272,8 @@ def cast_vote(player_id: str, vote: bool) -> HeatInfo:
         raise UnknownPlayerError(f"Player '{player_id}' not found")
     if player_id not in heat_player_ids(state):
         raise VotingError("Only players in the current heat can vote")
+    if state.phase == "complete":
+        raise VotingError("Voting is closed: the tournament is complete")
     if state.cooldown_ends_at is not None:
         raise VotingError("Voting is closed while the next heat is cooling down")
     if state.heat_timer_started_at is not None:

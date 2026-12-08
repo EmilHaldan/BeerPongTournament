@@ -117,8 +117,16 @@ def _sort_key(entry: PlayerLeaderboardEntry) -> tuple[int, float, int, float, in
     )
 
 
-def compute_player_leaderboard() -> list[PlayerLeaderboardEntry]:
+def compute_player_leaderboard(
+    *,
+    players: list[Player] | None = None,
+    matches: list[MatchResult] | None = None,
+    appg_min_games: int | None = None,
+) -> list[PlayerLeaderboardEntry]:
     """Build the per-player leaderboard from the match history.
+
+    ``players`` / ``matches`` / ``appg_min_games`` can be passed when the caller already
+    loaded them (the heat view does); by default they are read from storage.
 
     - Only ``regular``-phase matches with player ids count (knockout and fixed-mode
       matches are skipped).
@@ -127,11 +135,11 @@ def compute_player_leaderboard() -> list[PlayerLeaderboardEntry]:
     - Player ids in match history that no longer exist are skipped (and logged).
     - ``appg`` = ``total_points / games`` once ``games >= appg_min_games``, else ``None``.
     """
-    players = {player.id: player for player in list_players()}
-    tallies = {player_id: _PlayerTally() for player_id in players}
+    by_id = {player.id: player for player in (list_players() if players is None else players)}
+    tallies = {player_id: _PlayerTally() for player_id in by_id}
     orphan_ids: set[str] = set()
 
-    for match in list_matches():
+    for match in list_matches() if matches is None else matches:
         if match.phase != "regular":
             continue
         _fold_match(tallies, match, orphan_ids)
@@ -143,10 +151,9 @@ def compute_player_leaderboard() -> list[PlayerLeaderboardEntry]:
             sorted(orphan_ids),
         )
 
-    appg_min_games = _get_heat_state().appg_min_games
+    threshold = _get_heat_state().appg_min_games if appg_min_games is None else appg_min_games
     entries = [
-        _build_entry(players[player_id], tally, appg_min_games)
-        for player_id, tally in tallies.items()
+        _build_entry(by_id[player_id], tally, threshold) for player_id, tally in tallies.items()
     ]
     entries.sort(key=_sort_key)
     return entries

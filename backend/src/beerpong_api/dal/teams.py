@@ -34,6 +34,16 @@ from beerpong_api.db.models import (
 _DEFAULT_PARTITION = "default"
 
 
+def _refresh_schedule() -> None:
+    """Re-fit the persisted fixed-mode forecast after a team change.
+
+    Local import: dal.heat_schedule imports this module.
+    """
+    from beerpong_api.dal.heat_schedule import refresh_schedule
+
+    refresh_schedule()
+
+
 def _get_player_by_id_raw(player_id: str) -> dict[str, object] | None:
     """Fetch a single player document by id from the players container.
 
@@ -107,6 +117,7 @@ def create_team(payload: TeamCreate) -> Team:
     # the next consistency check on reload will detect orphaned team_ids.
     teams_container = get_teams_container()
     teams_container.upsert_item(team.model_dump(by_alias=True))
+    _refresh_schedule()
     return team
 
 
@@ -187,6 +198,7 @@ def delete_team(team_id: str) -> bool:
         get_teams_container().delete_item(item=team_id, partition_key=_DEFAULT_PARTITION)
     except Exception:
         return False
+    _refresh_schedule()
     return True
 
 

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from beerpong_api.db.client import get_container
-from beerpong_api.db.models import MatchCreate, MatchResult
+from beerpong_api.db.models import KNOCKOUT_TIE_MESSAGE, HeatState, MatchCreate, MatchResult
 
 
 class DuplicateMatchError(Exception):
-    """Raised when a match for the same team pair + heat already exists."""
+    """Raised when a match for the same team pair (or shuffled table) + heat already exists."""
 
 
 _DUPLICATE_MATCH_MESSAGE = "Match has already been submitted, talk to Emil or Sophia to reset it"
@@ -44,8 +44,92 @@ def _match_exists_for_heat(team1: str, team2: str, heat: int) -> bool:
     return False
 
 
+def _insert_shuffled_match(payload: MatchCreate, state: HeatState) -> MatchResult:
+    """Persist a shuffled-mode result for one table of the current heat.
+
+    The match is identified by heat + table. The submitted player ids must equal
+    the stored lineup for that table (in the 1v1 knockout: one id per side); team names
+    are taken from the lineup ("Alice & Bob" / the player's name), never from the client.
+    The heat is ``state.current_heat``, the same state the lineup is validated against
+    (``payload.heat`` is ignored), so a result is never filed under one heat and checked
+    against another.
+
+    The duplicate check is check-then-insert, not atomic: two phones submitting
+    the same table in the same instant could both pass it. Closing that needs a
+    deterministic document id with create-if-absent (``create_item``); the fixed
+    mode check has the same limitation.
+    """
+    # Local imports: dal.players and dal.heat both import this module.
+    from beerpong_api.dal.heat import (
+        _get_heat_state,  # pyright: ignore[reportPrivateUsage]
+        get_heat_info,
+    )
+    from beerpong_api.dal.players import list_players
+    from beerpong_api.dal.shuffle import validate_lineup
+
+    if not state.stored_matchups and state.phase == "regular":
+        get_heat_info()  # a first read generates and stores the lineup
+        state = _get_heat_state()
+
+    scheduled = validate_lineup(
+        state, payload.table, payload.team1_player_ids, payload.team2_player_ids
+    )
+
+    heat = state.current_heat
+    if any(m.heat == heat and m.table == payload.table for m in list_matches()):
+        raise DuplicateMatchError(_DUPLICATE_MATCH_MESSAGE)
+
+    known_ids = {p.id for p in list_players()}
+    missing = [
+        pid
+        for pid in (*scheduled.team1_player_ids, *scheduled.team2_player_ids)
+        if pid not in known_ids
+    ]
+    if missing:
+        raise ValueError(
+            "A scheduled player no longer exists. Reshuffle the heat before recording a score."
+        )
+
+    max_cups = state.max_cups
+    if payload.team1_score > max_cups or payload.team2_score > max_cups:
+        raise ValueError(f"Scores must be between 0 and {max_cups}")
+    if state.phase != "regular" and payload.team1_score == payload.team2_score:
+        raise ValueError(KNOCKOUT_TIE_MESSAGE)
+
+    match = MatchResult(
+        team1_name=scheduled.team1_name,
+        team2_name=scheduled.team2_name,
+        team1_score=payload.team1_score,
+        team2_score=payload.team2_score,
+        heat=heat,
+        phase=state.phase,
+        table=payload.table,
+        team1_player_ids=list(scheduled.team1_player_ids),
+        team2_player_ids=list(scheduled.team2_player_ids),
+    )
+    get_container().upsert_item(match.model_dump(by_alias=True))
+    if state.phase == "regular":
+        # Scoring the last scheduled table starts the cooldown to the next heat.
+        from beerpong_api.dal.heat_flow import on_score_recorded
+
+        on_score_recorded()
+    elif state.phase == "finals":
+        # The Final is a single game: the champion is known, so freeze and complete. The
+        # score is already stored, so a lost completing write must not fail the request (the
+        # client would retry something that succeeded and hit the duplicate check): the next
+        # GET /heat finishes it, and ``champion`` may be null on this response until then.
+        from beerpong_api.dal.knockout import complete_if_final_recorded
+
+        complete_if_final_recorded(raise_on_conflict=False)
+    # Bracket heats have no cooldown: the admin advances them (POST /heat/start-next).
+    return match
+
+
 def insert_match(payload: MatchCreate) -> MatchResult:
     """Validate, normalise and persist a new match result.
+
+    In shuffled mode the match is identified by heat + table and validated
+    against the stored lineup (see ``_insert_shuffled_match``).
 
     Raises ``DuplicateMatchError`` if a match for the same unordered team
     pair already exists at the same heat. The ``phase`` field is
@@ -62,6 +146,11 @@ def insert_match(payload: MatchCreate) -> MatchResult:
         _get_heat_state,  # pyright: ignore[reportPrivateUsage]
         _save_heat_state,  # pyright: ignore[reportPrivateUsage]
     )
+    from beerpong_api.dal.heat_schedule import refresh_schedule
+
+    current = _get_heat_state()
+    if current.mode == "shuffled":
+        return _insert_shuffled_match(payload, current)
 
     team1 = _normalize_team_name(payload.team1_name)
     team2 = _normalize_team_name(payload.team2_name)
@@ -83,9 +172,7 @@ def insert_match(payload: MatchCreate) -> MatchResult:
     # hasn't been seeded yet (e.g. freshly imported roster) — skip the check.
     if state.stored_matchups:
         current_pair = frozenset({team1, team2})
-        valid_pairs = {
-            frozenset({mu.team1_name, mu.team2_name}) for mu in state.stored_matchups
-        }
+        valid_pairs = {frozenset({mu.team1_name, mu.team2_name}) for mu in state.stored_matchups}
         if current_pair not in valid_pairs:
             raise ValueError(
                 f"'{team1}' vs '{team2}' is not a scheduled matchup for heat "
@@ -94,9 +181,7 @@ def insert_match(payload: MatchCreate) -> MatchResult:
             )
 
     if phase in {"semifinals", "finals"} and payload.team1_score == payload.team2_score:
-        raise ValueError(
-            "Knockout matches cannot end in a tie — play sudden death until someone scores."
-        )
+        raise ValueError(KNOCKOUT_TIE_MESSAGE)
 
     match = MatchResult(
         team1_name=team1,
@@ -105,6 +190,9 @@ def insert_match(payload: MatchCreate) -> MatchResult:
         team2_score=payload.team2_score,
         heat=payload.heat,
         phase=phase,
+        table=payload.table,
+        # Fixed teams are identified by name; player ids are a shuffled-mode
+        # concept and are never trusted here (the delete guard reads them).
     )
 
     container = get_container()
@@ -121,6 +209,8 @@ def insert_match(payload: MatchCreate) -> MatchResult:
         fresh.phase = "complete"
         _save_heat_state(fresh)
 
+    # The fixed-mode forecast depends on the recorded results and the phase.
+    refresh_schedule()
     return match
 
 

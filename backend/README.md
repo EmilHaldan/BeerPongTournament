@@ -24,6 +24,7 @@ src/beerpong_api/
   dal/
     matches.py     # insert_match, list_matches, reset_matches
     leaderboard.py # compute_leaderboard
+    player_leaderboard.py # compute_player_leaderboard
   db/
     client.py      # Cosmos DB client init + ContainerLike protocol
     models.py      # Pydantic models

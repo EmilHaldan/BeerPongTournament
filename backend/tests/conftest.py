@@ -5,25 +5,47 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from azure.cosmos.exceptions import (
+    CosmosAccessConditionFailedError,
+    CosmosResourceNotFoundError,
+)
 
+from beerpong_api.dal.heat import _save_heat_state  # pyright: ignore[reportPrivateUsage]
 from beerpong_api.db.client import (
     set_container,
     set_players_container,
     set_state_container,
     set_teams_container,
 )
+from beerpong_api.db.models import DEFAULT_TABLES_BY_MODE, HeatState
 
 
 class FakeContainer:
-    """In-memory replacement for the Cosmos ContainerProxy."""
+    """In-memory replacement for the Cosmos ContainerProxy.
 
-    def __init__(self) -> None:
+    With ``track_etags`` every upsert stamps a fresh ``_etag`` on the stored document and an
+    upsert carrying ``etag`` + ``match_condition`` is refused with Cosmos' 412 when the
+    stored etag moved (the state container uses this to test conditional writes).
+    """
+
+    def __init__(self, *, track_etags: bool = False) -> None:
         self._items: dict[str, dict[str, Any]] = {}
+        self._track_etags = track_etags
+        self._etag_counter = 0
 
     def upsert_item(self, body: dict[str, object], **kwargs: object) -> dict[str, object]:
         doc_id = str(body.get("id", ""))
-        self._items[doc_id] = dict(body)
-        return dict(body)
+        doc = dict(body)
+        if self._track_etags:
+            etag = kwargs.get("etag")
+            if etag is not None and doc_id in self._items and self._items[doc_id]["_etag"] != etag:
+                raise CosmosAccessConditionFailedError(
+                    status_code=412, message="etag precondition failed"
+                )
+            self._etag_counter += 1
+            doc["_etag"] = f'"{self._etag_counter}"'
+        self._items[doc_id] = doc
+        return dict(doc)
 
     def query_items(
         self,
@@ -55,7 +77,7 @@ class FakeContainer:
     ) -> None:
         item_id = item if isinstance(item, str) else str(item.get("id", ""))
         if item_id not in self._items:
-            raise KeyError(item_id)
+            raise CosmosResourceNotFoundError(status_code=404, message="not found")
         self._items.pop(item_id)
 
 
@@ -64,10 +86,16 @@ def _fake_db() -> FakeContainer:
     """Inject FakeContainers for matches, teams, state, and players before every test."""
     matches = FakeContainer()
     teams = FakeContainer()
-    state = FakeContainer()
+    state = FakeContainer(track_etags=True)
     players = FakeContainer()
     set_container(matches)  # pyright: ignore[reportArgumentType]
     set_teams_container(teams)  # pyright: ignore[reportArgumentType]
     set_state_container(state)  # pyright: ignore[reportArgumentType]
     set_players_container(players)  # pyright: ignore[reportArgumentType]
     return matches
+
+
+@pytest.fixture
+def fixed_mode() -> None:
+    """Start from an explicit Fixed Teams state (a fresh state defaults to shuffled)."""
+    _save_heat_state(HeatState(mode="fixed", tables=DEFAULT_TABLES_BY_MODE["fixed"]))

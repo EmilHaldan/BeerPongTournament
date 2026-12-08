@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from beerpong_api.dal.players import create_player
@@ -92,6 +93,7 @@ def test_get_team_names() -> None:
 # ── Match / team interaction ─────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("fixed_mode")
 def test_match_requires_registered_team() -> None:
     _register_team("Registered", ["R1", "R2"])
     resp = client.post(
@@ -107,6 +109,7 @@ def test_match_requires_registered_team() -> None:
     assert "Unknown" in resp.json()["detail"]
 
 
+@pytest.mark.usefixtures("fixed_mode")
 def test_match_succeeds_with_registered_teams() -> None:
     _register_team("Foxes", ["F1", "F2"])
     _register_team("Wolves", ["W1", "W2"])
@@ -355,6 +358,7 @@ def test_upload_csv_empty_body_rejected() -> None:
 # ── DELETE /admin/teams: wipe-all semantics ──────────────────────────
 
 
+@pytest.mark.usefixtures("fixed_mode")
 def test_wipe_all_teams_detaches_players_and_keeps_matches() -> None:
     """Wiping teams deletes every team, detaches every player, and leaves matches alone."""
     # Arrange: 2 teams × 2 players, plus a match between them.

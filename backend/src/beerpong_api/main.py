@@ -6,10 +6,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from beerpong_api.api.routes import router
+from beerpong_api.dal.heat import HeatStateConflictError
 from beerpong_api.db.client import init_db, init_local_db
 from beerpong_api.settings import get_settings
 
@@ -40,9 +42,17 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # Date is not CORS-safelisted; the frontend reads it as the server clock for the cooldown.
+    expose_headers=["Date"],
 )
 
 app.include_router(router)
+
+
+@app.exception_handler(HeatStateConflictError)
+async def heat_state_busy_handler(_request: Request, exc: HeatStateConflictError) -> JSONResponse:
+    """A guarded heat write lost its etag race on every attempt: nothing was written, retry."""
+    return JSONResponse(status_code=503, content={"detail": str(exc)}, headers={"Retry-After": "1"})
 
 
 def main() -> None:

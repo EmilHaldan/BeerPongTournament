@@ -18,18 +18,21 @@ function _matchupKey(a, b) {
 (() => {
   const container = document.getElementById("heat-matchups");
   if (!container) return;
-  container.addEventListener("click", (e) => {
-    const card = e.target.closest(".matchup-card");
-    if (!card || !container.contains(card)) return;
+  const toggleCard = (card) => {
     const key = card.getAttribute("data-matchup-key");
     if (!key) return;
-    if (expandedMatchups.has(key)) {
-      expandedMatchups.delete(key);
-      card.setAttribute("data-expanded", "false");
-    } else {
-      expandedMatchups.add(key);
-      card.setAttribute("data-expanded", "true");
-    }
+    if (expandedMatchups.has(key)) expandedMatchups.delete(key);
+    else expandedMatchups.add(key);
+    syncExpandedCards(container);
+  };
+  // Each card's header is a real <button>: click, Enter and Space all arrive as a
+  // click on it, so no key handling is needed. The stats panel is a sibling and
+  // does not toggle when clicked (text can be selected / read there).
+  container.addEventListener("click", (e) => {
+    const toggle = e.target.closest(".matchup-toggle");
+    if (!toggle || !container.contains(toggle)) return;
+    const card = toggle.closest(".matchup-card");
+    if (card) toggleCard(card);
   });
 })();
 
@@ -189,7 +192,7 @@ function updateTimerDisplay(timerStartedAt, timerDuration) {
   const timerBlock = document.getElementById("heat-timer-block");
   const timerEl = document.getElementById("heat-timer");
   const timerLabel = timerBlock.querySelector(".heat-number-label");
-  if (!timerStartedAt) {
+  if (!timerStartedAt || !Number.isFinite(timerDuration)) {
     timerBlock.classList.add("hidden");
     if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
     buzzerPlayed = false;
@@ -252,44 +255,54 @@ function updateTimerDisplay(timerStartedAt, timerDuration) {
   timerInterval = setInterval(tick, 100);
 }
 
-// Tab switching
-document.querySelectorAll(".tab").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".tab-content").forEach((s) => s.classList.remove("active"));
-    btn.classList.add("active");
-    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
-
-    // Auto-refresh when switching tabs
-    if (btn.dataset.tab === "scoreboard") startBoardPolling();
-    else stopBoardPolling();
-    if (btn.dataset.tab === "matches") loadMatches();
-    if (btn.dataset.tab === "teams") {
-      loadTeamsAndPlayers();
-      setTeamsTabView(highlightedPlayer ? "teams" : "players");
-    }
-    if (btn.dataset.tab === "nextheat" || btn.dataset.tab === "admin") {
-      startHeatPolling();
-      // Populate matches cache so matchup tile expansion can compute cup stats
-      // without waiting for a tab switch.
-      loadMatches();
-    } else {
-      stopHeatPolling();
-    }
-    if (btn.dataset.tab === "admin") loadAdminHeatInfo();
-    if (btn.dataset.tab === "register") {
-      // Refresh the roster cache so dropdowns reflect any CSV uploads, new
-      // teams, or deletions that happened since the last visit.
-      loadTeamsAndPlayers();
-      loadCurrentHeat();
-      // Reset cups hit dropdowns to 0
-      document.getElementById("team1_score").value = "0";
-      document.getElementById("team2_score").value = "0";
-      startRegisterPolling();
-    } else {
-      stopRegisterPolling();
-    }
+// Tab switching. The header nav and the mobile bottom nav both carry every tab,
+// so a tab is activated by name (not by the button that was clicked): both copies
+// light up, and code can switch tabs without a click.
+function activateTab(tab) {
+  document.querySelectorAll(".tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === tab);
   });
+  document.querySelectorAll(".tab-content").forEach((s) => s.classList.remove("active"));
+  document.getElementById("tab-" + tab).classList.add("active");
+
+  // The cooldown countdown is only painted while the Heat tab is showing.
+  if (tab !== "nextheat") stopCooldownTicker();
+  // Auto-refresh when switching tabs
+  if (tab === "scoreboard") startBoardPolling();
+  else stopBoardPolling();
+  if (tab === "matches") loadMatches();
+  if (tab === "teams") {
+    loadTeamsAndPlayers();
+    setTeamsTabView(highlightedPlayer ? "teams" : "players");
+  }
+  if (tab === "nextheat" || tab === "admin") {
+    startHeatPolling();
+    // Populate matches cache so matchup tile expansion can compute cup stats
+    // without waiting for a tab switch.
+    loadMatches();
+  } else {
+    stopHeatPolling();
+  }
+  if (tab === "admin") {
+    loadAdminHeatInfo();
+    if (adminToken) loadAdminPlayers();
+  }
+  if (tab === "register") {
+    // Refresh the roster cache so dropdowns reflect any CSV uploads, new
+    // teams, or deletions that happened since the last visit.
+    loadTeamsAndPlayers();
+    loadCurrentHeat();
+    // Reset cups hit dropdowns to 0
+    document.getElementById("team1_score").value = "0";
+    document.getElementById("team2_score").value = "0";
+    startRegisterPolling();
+  } else {
+    stopRegisterPolling();
+  }
+}
+
+document.querySelectorAll(".tab").forEach((btn) => {
+  btn.addEventListener("click", () => activateTab(btn.dataset.tab));
 });
 
 function startRegisterPolling() {
@@ -328,6 +341,11 @@ function showSuccess() {
 // ── Leaderboard ──────────────────────────────────────────────────────
 
 async function loadLeaderboard() {
+  // Shuffled mode ranks players. The team leaderboard would list ephemeral
+  // "A & B" pairs as teams, so it is never even fetched there; and while the
+  // mode is still unknown we do not guess.
+  if (isShuffledMode()) return loadPlayerLeaderboard();
+  if (document.body.dataset.mode !== MODE_FIXED) return;
   try {
     const resp = await fetch(API_BASE_URL + "/leaderboard");
     if (!resp.ok) throw new Error("Failed to load leaderboard");
@@ -363,17 +381,29 @@ function renderLeaderboard(entries) {
   applyTeamHighlight();
 }
 
+// Escapes quotes as well as <, > and &, so the result is safe both as element
+// text and inside a double- or single-quoted attribute value.
+const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+
 function escapeHtml(text) {
-  const d = document.createElement("div");
-  d.textContent = text;
-  return d.innerHTML;
+  if (text === null || text === undefined) return "";
+  return String(text).replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
 }
 
 // ── Score Animation ──────────────────────────────────────────────────
 
-async function showScoreAnimation(t1Name, t1Cups, t2Name, t2Cups) {
+// `isPerPlayer` (shuffled): the "+1 / -1" merges into each player's points for
+// this game; there is no team total to count up to, so the animation ends there.
+async function showScoreAnimation(t1Name, t1Cups, t2Name, t2Cups, { isPerPlayer = false } = {}) {
   const overlay = document.getElementById("score-animation-overlay");
   const delay = (ms) => new Promise(r => setTimeout(r, ms));
+
+  // Motion-sensitive users skip the ~8s overlay: confirm and go to the board.
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    showSuccess();
+    document.querySelector('[data-tab="scoreboard"]').click();
+    return;
+  }
 
   let t1Adj = 0, t2Adj = 0;
   if (t1Cups > t2Cups) { t1Adj = 1; t2Adj = -1; }
@@ -385,8 +415,8 @@ async function showScoreAnimation(t1Name, t1Cups, t2Name, t2Cups) {
   // Fetch current leaderboard to get total scores (already includes this match)
   let t1Total = 0, t2Total = 0;
   try {
-    const resp = await fetch(API_BASE_URL + "/leaderboard");
-    if (resp.ok) {
+    const resp = isPerPlayer ? null : await fetch(API_BASE_URL + "/leaderboard");
+    if (resp && resp.ok) {
       const board = await resp.json();
       for (const e of board) {
         if (e.team_name === t1Name) t1Total = e.total_score;
@@ -479,8 +509,18 @@ async function showScoreAnimation(t1Name, t1Cups, t2Name, t2Cups) {
   cups2.textContent = t2MatchScore;
   cups1.className = "score-anim-cups bounce";
   cups2.className = "score-anim-cups bounce";
-  $$(".score-anim-cups-label").forEach(e => e.textContent = "match score");
+  $$(".score-anim-cups-label").forEach(e => e.textContent = isPerPlayer ? "points each" : "match score");
   await delay(1200);
+
+  if (isPerPlayer) {
+    await delay(800);
+    overlay.classList.add("fade-out");
+    await delay(600);
+    overlay.classList.add("hidden");
+    overlay.classList.remove("fade-out");
+    document.querySelector('[data-tab="scoreboard"]').click();
+    return;
+  }
 
   // ── Phase 5: Previous total slides up from bottom ──
   $$(".score-anim-total").forEach(e => e.classList.add("slide-up"));
@@ -517,6 +557,10 @@ async function showScoreAnimation(t1Name, t1Cups, t2Name, t2Cups) {
 document.getElementById("match-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.target;
+  if (isShuffledMode()) {
+    await submitShuffledMatch(form);
+    return;
+  }
   const body = {
     team1_name: form.team1_name.value.trim(),
     team2_name: form.team2_name.value.trim(),
@@ -567,6 +611,8 @@ async function loadMatches() {
 }
 
 function renderMatches(matches) {
+  // Shuffled rows resolve their players from ids: make sure the names are loaded.
+  if (isShuffledMode()) ensurePlayerStats();
   const tbody = document.getElementById("matches-body");
   if (matches.length === 0) {
     tbody.innerHTML = '<tr><td colspan="6" class="empty-msg">No matches yet</td></tr>';
@@ -576,10 +622,12 @@ function renderMatches(matches) {
     .map(
       (m) => `
     <tr>
-      <td>${escapeHtml(m.team1_name)}</td>
+      <td>${historyTeamHtml(m.team1_name, m.team1_player_ids)}</td>
       <td class="score-cell">${m.team1_score} - ${m.team2_score}</td>
-      <td>${escapeHtml(m.team2_name)}</td>
-      <td class="score-cell">${m.phase === "semifinals" ? "SF" : m.phase === "finals" ? "F" : m.heat}</td>
+      <td>${historyTeamHtml(m.team2_name, m.team2_player_ids)}</td>
+      <td class="score-cell">${m.phase === "semifinals" ? "SF" : m.phase === "finals" ? "F" : m.heat}${
+        Number.isInteger(m.table) ? `<span class="cell-sub">Table ${m.table}</span>` : ""
+      }</td>
       <td class="date-cell">${formatDate(m.created_at)}</td>
       <td><button class="btn-delete" onclick="deleteMatch('${m.id}')">✕</button></td>
     </tr>`
@@ -689,7 +737,7 @@ function renderRegisteredPlayers(players, teams) {
   const tbody = document.getElementById("players-body");
   const safePlayers = (players || []).slice();
   if (safePlayers.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="4" class="empty-msg">No players registered yet</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="empty-msg">No players registered yet</td></tr>';
     return;
   }
   // Sort by name using the default locale — handles Danish Æ/Ø/Å correctly.
@@ -700,17 +748,26 @@ function renderRegisteredPlayers(players, teams) {
         const teamName = _teamNameByPlayerId(teams || [], p.team_id);
         // Treat both "no team_id" and "team_id points at a missing team" as unassigned.
         const unassigned = !p.team_id || !teamName;
-        const rowCls = unassigned ? ' class="player-unassigned"' : '';
+        // Inactive state matters in shuffled mode only; "unassigned" in fixed mode
+        // only. The CSS keys the dimming off body[data-mode], so a mode flip needs
+        // no re-render.
+        const isActive = p.active !== false;
+        const rowClasses = [unassigned ? "player-unassigned" : "", isActive ? "" : "player-inactive"]
+          .filter(Boolean)
+          .join(" ");
+        const rowCls = rowClasses ? ` class="${rowClasses}"` : '';
+        const statusCell = `<td class="player-status-cell shuffled-only"><span class="status-pill ${isActive ? "is-active" : "is-inactive"}">${isActive ? "In rotation" : "Inactive"}</span></td>`;
         const checked = highlightedPlayer === p.name ? "checked" : "";
         const teamCell = unassigned
-          ? '<td class="player-team-cell muted">Unassigned</td>'
-          : `<td class="player-team-cell" data-team="${escapeHtml(teamName)}">${escapeHtml(teamName)}</td>`;
+          ? '<td class="player-team-cell fixed-only muted">Unassigned</td>'
+          : `<td class="player-team-cell fixed-only" data-team="${escapeHtml(teamName)}">${escapeHtml(teamName)}</td>`;
         return `
     <tr${rowCls}>
       <td>${i + 1}</td>
       <td class="player-name-cell" data-player="${escapeHtml(p.name)}">${escapeHtml(p.name)}</td>
       ${teamCell}
-      <td><input type="checkbox" class="player-check" data-player="${escapeHtml(p.name)}" data-team="${escapeHtml(teamName)}" ${checked} /></td>
+      ${statusCell}
+      <td><input type="checkbox" class="player-check" aria-label="This is me: ${escapeHtml(p.name)}" data-player="${escapeHtml(p.name)}" data-team="${escapeHtml(teamName)}" ${checked} /></td>
     </tr>`;
       }
     )
@@ -792,27 +849,61 @@ document.getElementById("team2_name").addEventListener("change", () => {
 
 // ── Heat ─────────────────────────────────────────────────────────────────
 
+// Heat responses can overtake each other (a slow poll answering after a vote that
+// was sent later). Every request takes a number when it is sent; a response is only
+// rendered if nothing sent later has been rendered already.
+let heatRequestCounter = 0;
+let heatRenderedRequest = 0;
+
+function nextHeatRequestId() {
+  heatRequestCounter += 1;
+  return heatRequestCounter;
+}
+
+function applyHeatInfoIfNewest(requestId, heatInfo) {
+  if (requestId < heatRenderedRequest) return false;
+  heatRenderedRequest = requestId;
+  renderHeatInfo(heatInfo);
+  return true;
+}
+
+// For the response of a POST (vote, admin action, mode switch). It is numbered when it
+// arrives, so it is newer than every poll that was sent before it and still loses to
+// nothing; a poll that was in flight and lands afterwards is dropped instead of briefly
+// rendering older state over it.
+function applyHeatInfoFromAction(heatInfo) {
+  return applyHeatInfoIfNewest(nextHeatRequestId(), heatInfo);
+}
+
 async function loadHeatInfo() {
+  const requestId = nextHeatRequestId();
   try {
     const resp = await fetch(API_BASE_URL + "/heat");
     if (!resp.ok) throw new Error("Failed to load heat info");
+    noteServerDateHeader(resp);
     const data = await resp.json();
 
-    // Detect when a timer just started (track for state change)
-    lastTimerStartedAt = data.timer_started_at || null;
-
-    renderHeatInfo(data);
+    applyHeatInfoIfNewest(requestId, data);
   } catch (err) {
+    showNeutralLabels();
     showError("Could not load heat info: " + err.message);
   }
 }
 
 function startHeatPolling() {
   loadHeatInfo();
-  loadMatches();
+  if (!isShuffledMode()) loadMatches();
   stopHeatPolling();
+  let tick = 0;
   heatPollInterval = setInterval(() => {
+    tick += 1;
     loadHeatInfo();
+    if (isShuffledMode()) {
+      // Tile stats come from the player leaderboard, which changes only when a
+      // score lands: a slower refresh is plenty, and only while the tiles show.
+      refreshStatsOnPollTick(tick);
+      return;
+    }
     // Refresh matches cache each tick so _teamCupStats has real numbers —
     // otherwise the matchup-card expansion renders 0.0 until the user
     // visits the Matches tab.
@@ -835,6 +926,11 @@ function stopBoardPolling() {
 }
 
 function renderHeatInfo(heatInfo) {
+  lastTimerStartedAt = heatInfo.timer_started_at || null;
+  noteHeatForClock(heatInfo);
+  syncMode(heatInfo);
+  updateReshuffleState(heatInfo);
+
   // Cache matchups for auto-select in Register Score
   currentMatchups = heatInfo.matchups || [];
   currentSittingOut = heatInfo.teams_sitting_out || [];
@@ -874,13 +970,16 @@ function renderHeatInfo(heatInfo) {
       (heatInfo.matchups || []).length === 1 &&
       heatInfo.matchups[0].recorded &&
       heatInfo.matchups[0].winner;
-    if (finalsRecorded) {
-      const champ = heatInfo.matchups[0].winner;
-      bannerEl.textContent = `🏆 Champions: ${champ}`;
-      bannerEl.classList.remove("hidden");
+    // Shuffled knockout is 1v1: the server names the single champion.
+    const shuffledChampion = isKnockoutPhase(heatInfo) ? championText(heatInfo) : null;
+    // A persistent role="status" region: only its text changes, so it is announced
+    // once when the champion appears (and not again on every poll).
+    if (shuffledChampion) {
+      setTextIfChanged(bannerEl, shuffledChampion);
+    } else if (finalsRecorded && !isKnockoutPhase(heatInfo)) {
+      setTextIfChanged(bannerEl, `🏆 Champions: ${heatInfo.matchups[0].winner}`);
     } else {
-      bannerEl.textContent = "";
-      bannerEl.classList.add("hidden");
+      setTextIfChanged(bannerEl, "");
     }
   }
 
@@ -929,23 +1028,41 @@ function renderHeatInfo(heatInfo) {
     setupNextBtn.disabled = notRecorded.length > 0 || outsideRegular;
   }
 
-  // Update timer display
-  updateTimerDisplay(heatInfo.timer_started_at, heatInfo.timer_duration || 480);
+  // Update timer display. Once every table is scored (Shuffled cooldown) the heat is
+  // over: drop the "Time remaining" clock (no ticking, no buzzer) so it never runs
+  // beside "Next heat in mm:ss".
+  const isCooldown = heatInfo.mode === MODE_SHUFFLED && !!heatInfo.cooldown_ends_at;
+  updateTimerDisplay(isCooldown ? null : heatInfo.timer_started_at, heatInfo.timer_duration);
 
-  // Update rules page heat-minutes placeholder
+  // Update rules page heat-minutes placeholder (only when the server told us)
   const rulesMinutesEl = document.getElementById("rules-heat-minutes");
-  if (rulesMinutesEl) {
-    rulesMinutesEl.textContent = Math.max(1, Math.round((heatInfo.timer_duration || 480) / 60));
+  const heatMinutes = secondsToMinutes(heatInfo.timer_duration);
+  if (rulesMinutesEl && heatMinutes !== null) {
+    rulesMinutesEl.textContent = heatMinutes;
   }
 
+  if (heatInfo.mode === MODE_SHUFFLED) {
+    renderShuffledHeat(heatInfo);
+  } else {
+    renderFixedHeat(heatInfo);
+  }
+  renderNextHeat(heatInfo);
+  renderCooldown(heatInfo);
+  renderVotePanel(heatInfo);
+  renderKnockoutHints(heatInfo);
+
+  applyTeamHighlight();
+}
+
+function renderFixedHeat(heatInfo) {
   const container = document.getElementById("heat-matchups");
 
   if (!heatInfo.matchups || heatInfo.matchups.length === 0) {
-    container.innerHTML = '<p class="empty-msg">No matchups available – register more teams</p>';
+    commitHeatHtml(container, '<p class="empty-msg">No matchups available – register more teams</p>');
     return;
   }
 
-  container.innerHTML = heatInfo.matchups
+  const cardsHtml = heatInfo.matchups
     .map(
       (m, idx) => {
         // Underdog (team2, lower pts) goes on the left as Red (starts first)
@@ -983,7 +1100,6 @@ function renderHeatInfo(heatInfo) {
           <div>Min Cups: ${s.min}</div>
           <div>Max Cups: ${s.max}</div>`;
         const matchupKey = _matchupKey(redName, blueName);
-        const isExpanded = expandedMatchups.has(matchupKey) ? "true" : "false";
         const renderMembers = (teamName) => {
           const team = (teamsCache || []).find(t => t.name === teamName);
           if (!team || !team.member_ids || team.member_ids.length === 0) return "";
@@ -997,23 +1113,31 @@ function renderHeatInfo(heatInfo) {
         const redMembers = renderMembers(redName);
         const blueMembers = renderMembers(blueName);
         return `
-    <div class="matchup-card ${recordedClass} ${winnerClass}" data-expanded="${isExpanded}" data-matchup-key="${escapeHtml(matchupKey)}">
-      <div class="matchup-team red-side">
-        <div class="matchup-name-row"><span class="matchup-name">${escapeHtml(redName)}</span></div>
-        <div class="matchup-members">${redMembers}</div>
-        <span class="matchup-pts">${redPts} pts</span>
-        <div class="matchup-team-stats">${renderStats(redStats)}</div>
-      </div>
-      <div class="matchup-center">
-        <div class="matchup-table">Table ${tableNumber}</div>
-        <div class="matchup-vs">VS</div>
-        ${scoreText}
-      </div>
-      <div class="matchup-team blue-side">
-        <div class="matchup-name-row"><span class="matchup-name">${escapeHtml(blueName)}</span></div>
-        <div class="matchup-members">${blueMembers}</div>
-        <span class="matchup-pts">${bluePts} pts</span>
-        <div class="matchup-team-stats">${renderStats(blueStats)}</div>
+    <div class="matchup-card ${recordedClass} ${winnerClass}" data-expanded="false" data-matchup-key="${escapeHtml(matchupKey)}">
+      <button type="button" class="matchup-toggle" aria-expanded="false" aria-controls="${panelId("fixed", idx)}" data-matchup-key="${escapeHtml(matchupKey)}">
+        <span class="matchup-team red-side">
+          <span class="matchup-name-row"><span class="matchup-name">${escapeHtml(redName)}</span></span>
+          <span class="matchup-pts">${redPts} pts</span>
+        </span>
+        <span class="matchup-center">
+          <span class="matchup-table">Table ${tableNumber}</span>
+          <span class="matchup-vs">VS</span>
+          ${scoreText}
+        </span>
+        <span class="matchup-team blue-side">
+          <span class="matchup-name-row"><span class="matchup-name">${escapeHtml(blueName)}</span></span>
+          <span class="matchup-pts">${bluePts} pts</span>
+        </span>
+      </button>
+      <div class="matchup-panel fixed-panel" id="${panelId("fixed", idx)}">
+        <div class="matchup-team-detail">
+          <div class="matchup-members">${redMembers}</div>
+          <div class="matchup-team-stats">${renderStats(redStats)}</div>
+        </div>
+        <div class="matchup-team-detail">
+          <div class="matchup-members">${blueMembers}</div>
+          <div class="matchup-team-stats">${renderStats(blueStats)}</div>
+        </div>
       </div>
     </div>`;
       }
@@ -1023,10 +1147,10 @@ function renderHeatInfo(heatInfo) {
   // Summary line
   const total = heatInfo.teams_recorded.length + heatInfo.teams_not_recorded.length;
   const recorded = heatInfo.teams_recorded.length;
-  container.innerHTML += `
+  commitHeatHtml(container, cardsHtml + `
     <div class="heat-summary">
       <span>${recorded} / ${total} teams recorded</span>
-    </div>`;
+    </div>`);
 
   // Sitting-out section
   const sittingSection = document.getElementById("heat-sitting-out");
@@ -1035,16 +1159,17 @@ function renderHeatInfo(heatInfo) {
   if (sittingSection && sittingList) {
     if (sitting.length === 0) {
       sittingSection.classList.add("hidden");
-      sittingList.innerHTML = "";
+      setHtmlIfChanged(sittingList, "");
     } else {
       sittingSection.classList.remove("hidden");
-      sittingList.innerHTML = sitting
-        .map((name) => `<li data-team="${escapeHtml(name)}">${escapeHtml(name)}</li>`)
-        .join("");
+      setHtmlIfChanged(
+        sittingList,
+        sitting
+          .map((name) => `<li data-team="${escapeHtml(name)}">${escapeHtml(name)}</li>`)
+          .join(""),
+      );
     }
   }
-
-  applyTeamHighlight();
 }
 
 let _lastHeatSignature = "";
@@ -1074,10 +1199,17 @@ async function loadCurrentHeat() {
     const resp = await fetch(API_BASE_URL + "/heat");
     if (!resp.ok) throw new Error("Failed to load heat");
     const data = await resp.json();
+    syncMode(data);
     document.getElementById("heat").value = data.current_heat;
     currentSittingOut = data.teams_sitting_out || [];
     currentMatchups = data.matchups || [];
-    _syncScoreDropdowns(data.max_cups || 6);
+    if (Number.isInteger(data.max_cups) && data.max_cups > 0) {
+      _syncScoreDropdowns(data.max_cups);
+    }
+    if (data.mode === MODE_SHUFFLED) {
+      syncRegisterShuffled(data);
+      return;
+    }
     const phase = data.phase || "regular";
     if (phase === "semifinals") {
       knockoutActiveTeams = Array.isArray(data.knockout_seeds)
@@ -1103,14 +1235,18 @@ async function loadCurrentHeat() {
       populateTeamDropdowns();
     }
   } catch (err) {
-    // Silently fall back to 1
+    // Fall back to heat 1 for the locked field; the server still decides the
+    // real heat on submit. Say why in the console instead of failing silently.
+    console.warn("Could not load the current heat:", err);
+    showNeutralLabels();
     document.getElementById("heat").value = 1;
   }
 }
 
 document.getElementById("start-next-heat-btn").addEventListener("click", async () => {
   const lastHeatCheckbox = document.getElementById("last-heat-checkbox");
-  const lastHeat = !!(lastHeatCheckbox && lastHeatCheckbox.checked);
+  // The wrap-up checkbox is hidden in shuffled mode; never send a stale value.
+  const lastHeat = !isShuffledMode() && !!(lastHeatCheckbox && lastHeatCheckbox.checked);
   const promptMsg = lastHeat
     ? "Setup the next heat in Wrap-up mode — only teams with the fewest games play. Continue?"
     : "This will setup the next heat (advance heat number and generate new matchups). Continue?";
@@ -1127,12 +1263,16 @@ document.getElementById("start-next-heat-btn").addEventListener("click", async (
       throw new Error(detail.detail || "Server error " + resp.status);
     }
     const data = await resp.json();
-    renderHeatInfo(data);
+    applyHeatInfoFromAction(data);
     updateAdminHeat(data.current_heat);
     // Wrap-up checkbox stays in its current state — user explicitly decides
     // when to flip it off. renderHeatInfo will auto-uncheck it once the
     // server reports wrap_up_allowed=false.
   } catch (err) {
+    if (isStateChangedMessage(err.message)) {
+      reloadAfterStateChange("Could not setup next heat");
+      return;
+    }
     showError("Could not setup next heat: " + err.message);
   }
 });
@@ -1144,7 +1284,7 @@ document.getElementById("start-heat-timer-btn").addEventListener("click", async 
   getAudioCtx();
 
   try {
-    const resp = await fetch(API_BASE_URL + "/heat/start-timer", {
+    const resp = await fetchRetryOnBusy(API_BASE_URL + "/heat/start-timer", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
     });
@@ -1153,7 +1293,7 @@ document.getElementById("start-heat-timer-btn").addEventListener("click", async 
       throw new Error(detail.detail || "Server error " + resp.status);
     }
     const data = await resp.json();
-    renderHeatInfo(data);
+    applyHeatInfoFromAction(data);
     updateAdminHeat(data.current_heat);
   } catch (err) {
     showError("Could not start heat timer: " + err.message);
@@ -1180,7 +1320,7 @@ document.getElementById("set-heat-btn").addEventListener("click", async () => {
       throw new Error(detail.detail || "Server error " + resp.status);
     }
     const data = await resp.json();
-    renderHeatInfo(data);
+    applyHeatInfoFromAction(data);
     updateAdminHeat(data.current_heat);
   } catch (err) {
     showError("Could not set heat: " + err.message);
@@ -1192,7 +1332,13 @@ document.getElementById("set-heat-btn").addEventListener("click", async () => {
 const startKnockoutBtn = document.getElementById("start-knockout-btn");
 if (startKnockoutBtn) {
   startKnockoutBtn.addEventListener("click", async () => {
-    if (!confirm("Start Knockout? The top 4 teams advance to the semi-finals.")) return;
+    const isShuffled = isShuffledMode();
+    const question = isShuffled
+      ? "Start the 1v1 knockout? The top 4 players by APPG go to the semi-finals."
+      : "Start Knockout? The top 4 teams advance to the semi-finals.";
+    // The warning is informational (it never blocks), but the admin should see it here.
+    const warning = isShuffled ? flowEl("knockout-warning").textContent : "";
+    if (!confirm(warning ? `${question}\n\n${warning}` : question)) return;
     try {
       const resp = await fetch(API_BASE_URL + "/admin/start-knockout", {
         method: "POST",
@@ -1203,10 +1349,14 @@ if (startKnockoutBtn) {
         throw new Error(detail.detail || "Server error " + resp.status);
       }
       const data = await resp.json();
-      renderHeatInfo(data);
+      applyHeatInfoFromAction(data);
       updateAdminHeat(data.current_heat);
       loadLeaderboard();
     } catch (err) {
+      if (isStateChangedMessage(err.message)) {
+        reloadAfterStateChange("Could not start knockout");
+        return;
+      }
       showError("Could not start knockout: " + err.message);
     }
   });
@@ -1243,25 +1393,33 @@ function updateAdminHeat(heatNum) {
   document.getElementById("admin-heat-number").textContent = heatNum;
 }
 
+function secondsToMinutes(seconds) {
+  if (!Number.isFinite(seconds)) return null;
+  return Math.max(1, Math.round(seconds / 60));
+}
+
+function setSettingInput(id, value) {
+  const input = document.getElementById(id);
+  if (!input) return;
+  input.value = Number.isFinite(value) ? String(value) : "";
+}
+
 async function loadAdminHeatInfo() {
   try {
     const resp = await fetch(API_BASE_URL + "/heat");
     if (!resp.ok) return;
     const data = await resp.json();
+    syncMode(data);
     updateAdminHeat(data.current_heat);
-    const durationInput = document.getElementById("timer-duration");
-    if (durationInput) {
-      const minutes = Math.max(1, Math.round((data.timer_duration || 480) / 60));
-      durationInput.value = String(minutes);
-    }
-    const tablesInput = document.getElementById("tables-count");
-    if (tablesInput) {
-      tablesInput.value = String(data.tables || 8);
-    }
-    const maxCupsInput = document.getElementById("max-cups-count");
-    if (maxCupsInput) {
-      maxCupsInput.value = String(data.max_cups || 6);
-    }
+    // Settings come from the server only — a missing value leaves the field
+    // blank rather than inventing a plausible number.
+    setSettingInput("timer-duration", secondsToMinutes(data.timer_duration));
+    setSettingInput("tables-count", data.tables);
+    setSettingInput("max-cups-count", data.max_cups);
+    setSettingInput("appg-min-games", data.appg_min_games);
+    setSettingInput("vote-threshold-pct", data.vote_threshold_pct);
+    clearSettingErrors();
+    updateReshuffleState(data);
     const freezeCheckbox = document.getElementById("freeze-tournament-checkbox");
     if (freezeCheckbox) {
       freezeCheckbox.checked = !!data.frozen;
@@ -1457,6 +1615,7 @@ async function loadAdminPlayers() {
 }
 
 function renderAdminPlayers(players) {
+  renderActivePlayers(players);
   const tbody = document.getElementById("admin-players-body");
   if (players.length === 0) {
     tbody.innerHTML = '<tr><td colspan="4" class="empty-msg">No players yet</td></tr>';
@@ -1474,9 +1633,9 @@ function renderAdminPlayers(players) {
     <tr>
       <td>${i + 1}</td>
       <td>${escapeHtml(p.name)}</td>
-      <td>${teamCell}</td>
+      <td class="fixed-only">${teamCell}</td>
       <td class="admin-player-actions">
-        <button class="btn-assign" data-player-id="${escapeHtml(p.id)}" data-player-name="${escapeHtml(p.name)}" data-current-team-id="${currentTeamAttr}">Assign Team</button>
+        <button class="btn-assign fixed-only" data-player-id="${escapeHtml(p.id)}" data-player-name="${escapeHtml(p.name)}" data-current-team-id="${currentTeamAttr}">Assign Team</button>
         <button class="btn-delete" onclick="deletePlayer('${p.id}')">&#10005;</button>
       </td>
     </tr>`;
@@ -1488,14 +1647,19 @@ function renderAdminPlayers(players) {
 async function deletePlayer(playerId) {
   if (!confirm("Are you sure you want to remove this player?")) return;
 
+  // A stale 409 ("disable instead") from an earlier attempt must not linger.
+  _clearWipeFeedback("wipe-players-feedback");
   try {
     const resp = await fetch(API_BASE_URL + "/players/" + playerId, {
       method: "DELETE",
       headers: { "X-Admin-Token": adminToken },
     });
     if (!resp.ok) {
-      const detail = await resp.json().catch(() => ({}));
-      throw new Error(detail.detail || "Server error " + resp.status);
+      // 409: the player has match history and must be disabled instead. Show
+      // the server's message next to the Manage Players list, not in the
+      // page-top banner that can be scrolled out of view.
+      _setWipeFeedback("wipe-players-feedback", await readErrorMessage(resp), "error");
+      return;
     }
     // Deleting a player also strips them from their team's member_ids, so
     // the admin Teams view needs the refresh too.
@@ -1503,11 +1667,19 @@ async function deletePlayer(playerId) {
     loadAdminPlayers();
     loadAdminTeams();
   } catch (err) {
-    showError("Failed to delete player: " + err.message);
+    _setWipeFeedback("wipe-players-feedback", "Failed to delete player: " + err.message, "error");
   }
 }
 
 // ── Admin: Wipe all teams / players ───────────────────────────────────
+
+function _clearWipeFeedback(feedbackId) {
+  const el = document.getElementById(feedbackId);
+  if (!el) return;
+  el.textContent = "";
+  el.classList.remove("error", "success");
+  el.classList.add("hidden");
+}
 
 function _setWipeFeedback(feedbackId, msg, kind) {
   const el = document.getElementById(feedbackId);
@@ -1582,7 +1754,9 @@ document.getElementById("wipe-players-btn").addEventListener("click", async () =
   }
 });
 
-// ── Admin: Game Settings (timer duration + tables) ─────────────────────
+// ── Admin: Game Settings ───────────────────────────────────────────────
+
+const VOTE_THRESHOLD_MAX_PCT = 100;
 
 function parsePositiveInt(raw) {
   if (raw === null || raw === undefined) return null;
@@ -1610,88 +1784,120 @@ function clearGameSettingsFeedback() {
   if (el) el.classList.add("hidden");
 }
 
+// Per-field inline validation: message under the input, aria-invalid on it.
+function setSettingError(inputId, message) {
+  const input = document.getElementById(inputId);
+  const error = document.getElementById(inputId + "-error");
+  if (!input || !error) return;
+  input.setAttribute("aria-invalid", message ? "true" : "false");
+  error.textContent = message;
+  error.classList.toggle("hidden", !message);
+}
+
+function clearSettingErrors() {
+  SETTING_FIELDS.forEach((f) => setSettingError(f.id, ""));
+}
+
+// Fields in the order they are saved. `shuffledOnly` fields are neither shown
+// nor validated in fixed mode.
+const SETTING_FIELDS = [
+  { id: "timer-duration", label: "Match duration", unit: "a whole number of minutes (1 or more)" },
+  { id: "tables-count", label: "Tables", unit: "a whole number (1 or more)" },
+  { id: "max-cups-count", label: "Max cups", unit: "a whole number (1 or more)" },
+  { id: "appg-min-games", label: "APPG threshold", unit: "a whole number of games (1 or more)", shuffledOnly: true },
+  {
+    id: "vote-threshold-pct",
+    label: "Vote threshold",
+    unit: `a whole percentage from 1 to ${VOTE_THRESHOLD_MAX_PCT}`,
+    shuffledOnly: true,
+    max: VOTE_THRESHOLD_MAX_PCT,
+  },
+];
+
+// Returns {id: number} when every visible field is valid; otherwise marks each
+// bad field inline and returns null.
+function validateGameSettings() {
+  const values = {};
+  let isValid = true;
+  for (const field of SETTING_FIELDS) {
+    if (field.shuffledOnly && !isShuffledMode()) continue;
+    const value = parsePositiveInt(document.getElementById(field.id).value);
+    const isInRange = value !== null && (field.max === undefined || value <= field.max);
+    if (!isInRange) {
+      setSettingError(field.id, `${field.label} must be ${field.unit}.`);
+      isValid = false;
+    } else {
+      setSettingError(field.id, "");
+      values[field.id] = value;
+    }
+  }
+  return isValid ? values : null;
+}
+
+SETTING_FIELDS.forEach((field) => {
+  document.getElementById(field.id).addEventListener("input", () => setSettingError(field.id, ""));
+});
+
+async function postAdminJson(path, body) {
+  const resp = await fetchRetryOnBusy(API_BASE_URL + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok) throw new Error(await readErrorMessage(resp));
+}
+
 document.getElementById("save-game-settings-btn").addEventListener("click", async () => {
   const btn = document.getElementById("save-game-settings-btn");
-  const minutesRaw = document.getElementById("timer-duration").value;
-  const tablesRaw = document.getElementById("tables-count").value;
-  const maxCupsRaw = document.getElementById("max-cups-count").value;
-
-  const minutes = parsePositiveInt(minutesRaw);
-  const tables = parsePositiveInt(tablesRaw);
-  const maxCups = parsePositiveInt(maxCupsRaw);
-
   clearGameSettingsFeedback();
 
-  if (minutes === null) {
-    setGameSettingsFeedback("Match duration must be a whole number of minutes (1 or more)", "error");
-    return;
-  }
-  if (tables === null) {
-    setGameSettingsFeedback("Tables must be a whole number (1 or more)", "error");
-    return;
-  }
-  if (maxCups === null) {
-    setGameSettingsFeedback("Max cups must be a whole number (1 or more)", "error");
-    return;
+  const values = validateGameSettings();
+  if (values === null) return;
+
+  const steps = [
+    { label: "match duration", path: "/heat/timer-duration", body: { seconds: values["timer-duration"] * 60 } },
+    { label: "tables", path: "/heat/tables", body: { count: values["tables-count"] } },
+    { label: "max cups", path: "/heat/max-cups", body: { count: values["max-cups-count"] } },
+  ];
+  if (isShuffledMode()) {
+    steps.push(
+      { label: "APPG threshold", path: "/heat/appg-min-games", body: { count: values["appg-min-games"] } },
+      { label: "vote threshold", path: "/heat/vote-threshold", body: { pct: values["vote-threshold-pct"] } },
+    );
   }
 
-  const seconds = minutes * 60;
-
+  const saved = [];
   try {
-    const timerResp = await fetch(API_BASE_URL + "/heat/timer-duration", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
-      body: JSON.stringify({ seconds }),
-    });
-    if (!timerResp.ok) {
-      const detail = await timerResp.json().catch(() => ({}));
-      throw new Error(detail.detail || "Server error " + timerResp.status);
+    for (const step of steps) {
+      try {
+        await postAdminJson(step.path, step.body);
+      } catch (err) {
+        const prefix = saved.length > 0 ? `Saved ${saved.join(", ")}, but ` : "";
+        throw new Error(`${prefix}${step.label} failed: ${err.message}`);
+      }
+      saved.push(step.label);
     }
 
-    const tablesResp = await fetch(API_BASE_URL + "/heat/tables", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
-      body: JSON.stringify({ count: tables }),
-    });
-    if (!tablesResp.ok) {
-      const detail = await tablesResp.json().catch(() => ({}));
-      throw new Error(
-        "Timer saved, but tables update failed: " +
-          (detail.detail || "Server error " + tablesResp.status)
-      );
-    }
-
-    const maxCupsResp = await fetch(API_BASE_URL + "/heat/max-cups", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
-      body: JSON.stringify({ count: maxCups }),
-    });
-    if (!maxCupsResp.ok) {
-      const detail = await maxCupsResp.json().catch(() => ({}));
-      throw new Error(
-        "Timer + tables saved, but max cups update failed: " +
-          (detail.detail || "Server error " + maxCupsResp.status)
-      );
-    }
-
-    // Re-run matchmaking for the current heat so the new tables count takes
-    // effect immediately (same behaviour as pressing "Set Heat" to the same
-    // number).
-    const heatResp = await fetch(API_BASE_URL + "/heat");
-    const heatData = heatResp.ok ? await heatResp.json() : null;
-    if (heatData) {
-      await fetch(API_BASE_URL + "/heat/set", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
-        body: JSON.stringify({ heat: heatData.current_heat }),
-      });
+    // Fixed mode: re-run matchmaking for the current heat so the new tables
+    // count takes effect immediately (same as pressing "Set Heat" to the same
+    // number). Shuffled mode has its own explicit "Reshuffle teams" action.
+    if (!isShuffledMode()) {
+      const heatResp = await fetch(API_BASE_URL + "/heat");
+      const heatData = heatResp.ok ? await heatResp.json() : null;
+      if (heatData) {
+        await fetch(API_BASE_URL + "/heat/set", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+          body: JSON.stringify({ heat: heatData.current_heat }),
+        });
+      }
     }
 
     btn.textContent = "Saved!";
     setGameSettingsFeedback("Game settings saved.", "success");
     setTimeout(() => { btn.textContent = "Save Game Settings"; }, 2000);
 
-    // Refresh the Next Heat tab so the new tables count propagates to the
+    // Refresh the Next Heat tab so the new settings propagate to the
     // matchups and sitting-out list without requiring a tab switch.
     loadHeatInfo();
   } catch (err) {
@@ -1870,6 +2076,11 @@ function applyTeamHighlight() {
       if (el.dataset.team === highlightedTeam) el.classList.add(cls);
     });
 
+    // Next-heat forecast (fixed mode: team names)
+    document.querySelectorAll(".next-team[data-team]").forEach(el => {
+      if (el.dataset.team === highlightedTeam) el.classList.add(cls);
+    });
+
     // Register Score dropdowns — glow the select when the active value matches
     ["team1_name", "team2_name"].forEach(id => {
       const sel = document.getElementById(id);
@@ -1886,7 +2097,13 @@ function applyTeamHighlight() {
     document.querySelectorAll("#players-body .player-name-cell").forEach(el => {
       if (el.dataset.player === highlightedPlayer) el.classList.add(cls);
     });
+    // Shuffled mode: individual names in heat tiles, the forecast, the
+    // scoreboard, history and the Register Score lineup.
+    document.querySelectorAll(".pname").forEach(el => {
+      if (el.dataset.player === highlightedPlayer) el.classList.add(cls);
+    });
   }
+  updateSelfHint();
 }
 
 function _selectTeam(teamName) {
@@ -1915,7 +2132,8 @@ function _clearHighlights() {
 
 // Teams tab: toggle between Players view and Teams view.
 function setTeamsTabView(view) {
-  const target = view === "teams" ? "teams" : "players";
+  // Shuffled mode has no teams view — it is the Players tab only.
+  const target = view === "teams" && !isShuffledMode() ? "teams" : "players";
   document.getElementById("teams-view-teams").classList.toggle("active", target === "teams");
   document.getElementById("teams-view-players").classList.toggle("active", target === "players");
   document.querySelectorAll(".teams-view-btn").forEach(btn => {

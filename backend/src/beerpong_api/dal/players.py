@@ -11,10 +11,19 @@ Phase 3 adds team-membership awareness:
 from __future__ import annotations
 
 from beerpong_api.dal._normalize import normalize_name
+from beerpong_api.dal.matches import list_matches
 from beerpong_api.db.client import get_players_container, get_teams_container
 from beerpong_api.db.models import Player, PlayerCreate, Team
 
 _DEFAULT_PARTITION = "default"
+
+
+class PlayerHasMatchesError(Exception):
+    """Raised when deleting a player that is referenced by recorded matches."""
+
+
+class PlayerScheduledError(PlayerHasMatchesError):
+    """Raised when deleting a player who is seated in the current heat's lineup."""
 
 
 def create_player(payload: PlayerCreate) -> Player:
@@ -24,7 +33,18 @@ def create_player(payload: PlayerCreate) -> Player:
     container = get_players_container()
     doc = player.model_dump(by_alias=True)
     container.upsert_item(doc)
+    _refresh_schedule()
     return player
+
+
+def _refresh_schedule() -> None:
+    """Re-fit the persisted lineup / forecast after a roster change.
+
+    Local import: dal.heat_schedule imports this module.
+    """
+    from beerpong_api.dal.heat_schedule import refresh_schedule
+
+    refresh_schedule()
 
 
 def list_players() -> list[Player]:
@@ -151,7 +171,52 @@ def assign_player_to_team(player_id: str, team_id: str | None) -> Player:
             new_members.append(player_id)
         _write_team_members(target_team_raw, new_members)
 
+    _refresh_schedule()  # the fixed forecast depends on which teams have members
     return player
+
+
+def set_player_active(player_id: str, active: bool) -> Player | None:
+    """Enable or disable a player. Returns the updated Player, or None if not found."""
+    player = get_player_by_id(player_id)
+    if player is None:
+        return None
+    player.active = active
+    get_players_container().upsert_item(player.model_dump(by_alias=True))
+    # The next-heat forecast depends on who is active.
+    _refresh_schedule()
+    return player
+
+
+def _player_has_matches(player: Player) -> bool:
+    """Return True if any recorded match references ``player``.
+
+    A match references a player either by id (``team*_player_ids``, shuffled
+    mode) or, in fixed mode, by the name of the team the player belongs to.
+    """
+    team_name: str | None = None
+    if player.team_id is not None:
+        team_raw = _get_team_raw(player.team_id)
+        if team_raw is not None:
+            team_name = str(team_raw.get("name", ""))
+
+    for match in list_matches():
+        if player.id in match.team1_player_ids or player.id in match.team2_player_ids:
+            return True
+        if team_name and team_name in (match.team1_name, match.team2_name):
+            return True
+    return False
+
+
+def _player_in_current_lineup(player: Player) -> bool:
+    """Return True if ``player`` is seated at a table of the current shuffled heat."""
+    from beerpong_api.dal.heat import _get_heat_state  # pyright: ignore[reportPrivateUsage]
+
+    state = _get_heat_state()
+    if state.mode != "shuffled":
+        return False
+    return any(
+        player.id in (*mu.team1_player_ids, *mu.team2_player_ids) for mu in state.stored_matchups
+    )
 
 
 def delete_player(player_id: str) -> bool:
@@ -161,20 +226,40 @@ def delete_player(player_id: str) -> bool:
     that team's ``member_ids`` before the player document is deleted so no
     dangling references remain. Returns True if the player existed and was
     deleted, False otherwise (idempotent on re-delete).
+
+    Raises ``PlayerHasMatchesError`` when any recorded match references the
+    player; the admin should disable the player (``active=False``) instead.
     """
     player = get_player_by_id(player_id)
     if player is None:
         return False
+    if _player_has_matches(player):
+        raise PlayerHasMatchesError(
+            f"Player '{player.name}' has recorded matches and cannot be deleted. "
+            "Disable the player instead."
+        )
+    if _player_in_current_lineup(player):
+        raise PlayerScheduledError(
+            f"Player '{player.name}' is playing in the current heat and cannot be deleted. "
+            "Set the player inactive and reshuffle the heat, or finish the heat first."
+        )
+    deleted = _delete_player_unchecked(player)
+    if deleted:
+        _refresh_schedule()
+    return deleted
 
+
+def _delete_player_unchecked(player: Player) -> bool:
+    """Detach ``player`` from their team and delete the document (no match guard)."""
     if player.team_id is not None:
         team_raw = _get_team_raw(player.team_id)
         if team_raw is not None:
-            surviving = [m for m in list(team_raw.get("member_ids", [])) if m != player_id]  # pyright: ignore[reportArgumentType]
+            surviving = [m for m in list(team_raw.get("member_ids", [])) if m != player.id]  # pyright: ignore[reportArgumentType]
             _write_team_members(team_raw, surviving)
 
     container = get_players_container()
     try:
-        container.delete_item(item=player_id, partition_key=_DEFAULT_PARTITION)
+        container.delete_item(item=player.id, partition_key=_DEFAULT_PARTITION)
         return True
     except Exception:
         return False
@@ -190,8 +275,10 @@ def wipe_all_players() -> int:
     players = list_players()
     deleted = 0
     for player in players:
-        # delete_player already strips the player from their owning team's
-        # member_ids, so reusing it keeps the dual-write invariant intact.
-        if delete_player(player.id):
+        # The unchecked delete strips the player from their owning team's
+        # member_ids (dual-write invariant). An explicit full wipe is allowed
+        # to bypass the has-matches guard that protects single deletes.
+        if _delete_player_unchecked(player):
             deleted += 1
+    _refresh_schedule()
     return deleted

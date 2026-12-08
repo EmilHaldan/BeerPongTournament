@@ -257,6 +257,9 @@ class ShuffledView:
     sitting_out_player_ids: list[str]
     next_sitting_out: list[str]
     next_sitting_out_player_ids: list[str]
+    # What the view was built from, so callers do not read them a second time.
+    players: list[Player]
+    matches: list[MatchResult]
 
 
 def _overlay_result(mu: HeatMatchup, match: MatchResult | None) -> HeatMatchup:
@@ -340,6 +343,8 @@ def build_shuffled_view(state: HeatState) -> ShuffledView:
         sitting_out_player_ids=list(state.sitting_out),
         next_sitting_out=shuffle.display_names(state.next_sitting_out, players),
         next_sitting_out_player_ids=list(state.next_sitting_out),
+        players=players,
+        matches=matches,
     )
 
 

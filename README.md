@@ -177,10 +177,10 @@ All admin-protected endpoints require an `X-Admin-Token` header matching the `AD
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/heat` | Current heat info (number, matchups, timer, tables). Shuffled mode also returns `cooldown_ends_at`, `votes` and `votes_required`, and a poll after the finished heat's cooldown has passed advances the heat (once, however many clients poll, and only while the heat is still fully scored: deleting or resetting a score cancels the cooldown). A poll also starts a cooldown that a finished heat is missing (except on a heat an admin chose with `POST /heat/set`) and drops one whose scores are gone |
+| GET | `/heat` | Current heat info (number, matchups, timer, tables). Shuffled mode also returns `cooldown_ends_at`, `votes` and `votes_required`, the knockout start gate (`knockout_allowed`, `knockout_blocked_reason`, `knockout_warning`), the seeded players (`knockout_seeds` names, `knockout_seed_player_ids`) and the `champion` / `champion_player_id` once the phase is `complete`, and a poll after the finished heat's cooldown has passed advances the heat (once, however many clients poll, and only while the heat is still fully scored: deleting or resetting a score cancels the cooldown). A poll also starts a cooldown that a finished heat is missing (except on a heat an admin chose with `POST /heat/set`) and drops one whose scores are gone |
 | POST | `/heat/vote` | Vote to start the current heat (public, shuffled mode only). Body: `{player_id: str, vote: bool}`; `vote: false` withdraws. 400 if not shuffled mode, the player is not in the current heat, or the heat is cooling down; 404 for an unknown player. Reaching `votes_required` starts the heat timer; later votes are ignored. 503 (retry) if the timer write kept losing a concurrent write; the vote itself is kept |
-| POST | `/heat/start-next` | Advance to the next heat (admin) |
-| POST | `/heat/set` | Set the heat to a specific value (admin) |
+| POST | `/heat/start-next` | Advance to the next heat (admin). In a knockout it advances the bracket (SF1 -> SF2 -> Final on one table, both SFs -> Final on two or more); 400 until the current heat's games are recorded |
+| POST | `/heat/set` | Set the heat to a specific value (admin). Setting a heat out of a knockout phase rolls the tournament back to the regular phase (knockout matches are deleted, the freeze is released) |
 | POST | `/heat/start-timer` | Start the heat countdown timer (admin). 503 (retry) if the write kept losing a concurrent write |
 | POST | `/heat/timer-duration` | Update match duration in seconds (admin) |
 | POST | `/heat/tables` | Update the number of tables (admin) |
@@ -189,6 +189,7 @@ All admin-protected endpoints require an `X-Admin-Token` header matching the `AD
 
 | Method | Endpoint | Description |
 |---|---|---|
+| POST | `/admin/start-knockout` | Start the knockout (admin). Fixed mode: top-4 teams, every team must have played the same number of matches. Shuffled mode: 1v1 among the top 4 active players with an APPG (ranking order; SF1 = seed 1 vs 4, SF2 = seed 2 vs 3, single games, then a single Final). 400 with the reason when fewer than 4 players qualify or the knockout already started; unequal game counts only show a `knockout_warning`. With one table the semi-finals are two heats in sequence, with two or more tables they share one heat. Recording the Final freezes the tournament and sets `champion` |
 | POST | `/admin/verify` | Verify the admin token without doing anything |
 | POST | `/admin/reset` | Delete all matches (admin) |
 
@@ -199,6 +200,7 @@ All admin-protected endpoints require an `X-Admin-Token` header matching the `AD
 3. Late walk-ins: create a new empty team via **Create Team**, add the player(s) via **Add Player**, then use the **Assign Team** modal on Manage Players to link them.
 4. Matches get registered via the Register Score tab. Heat is server-locked to the current heat.
 5. Heat advances manually via **Setup Next Heat** (optionally with the "Last heat" checkbox to prioritise under-played teams). In Shuffled mode the heat also advances by itself 60 seconds after the last table is scored (the next poll of `GET /heat` does it), and the players in a heat can vote to start its timer; the admin overrides still work.
+6. Knockout: in Shuffled mode **Start knockout** seeds the top 4 players by APPG into 1v1 semi-finals (no equal-games rule; `knockout_warning` flags unequal game counts). The knockout is admin-driven: record each game, then **Setup Next Heat** moves SF1 -> SF2 (one table) -> Final; players still vote to start each heat's timer (both players of a 1v1 heat). Recording the Final freezes the tournament and names the champion.
 
 Full OpenAPI docs available at `{backend_url}/docs` after deployment.
 

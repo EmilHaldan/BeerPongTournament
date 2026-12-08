@@ -621,3 +621,78 @@ def test_admin_start_timer_still_works_in_shuffled_mode(clock: Clock) -> None:
 
     assert resp.status_code == 200
     assert resp.json()["timer_started_at"] == (clock.now + timedelta(seconds=6)).isoformat()
+
+
+# ── cooldown_suppressed_heat (set_heat marker) ───────────────────────
+
+
+def _rewind_onto_finished_heat(clock: Clock) -> None:
+    """Finish heat 1, advance to heat 2, then rewind the admin way onto the scored heat 1."""
+    _finish_current_heat()
+    assert client.post("/heat/start-next", headers=ADMIN).status_code == 200
+    assert client.post("/heat/set", json={"heat": 1}, headers=ADMIN).status_code == 200
+    assert _get_heat_state().cooldown_suppressed_heat == 1
+
+
+def test_set_heat_onto_a_fully_scored_heat_sets_the_suppression_marker(clock: Clock) -> None:
+    _rewind_onto_finished_heat(clock)
+
+    data = _heat()
+
+    assert data["cooldown_ends_at"] is None  # the poll must not self-heal a cooldown here
+    assert data["current_heat"] == 1
+
+
+@pytest.mark.parametrize("target", [1, 7])
+def test_set_heat_onto_an_unscored_heat_leaves_no_suppression_marker(
+    clock: Clock, target: int
+) -> None:
+    _add_players(4)
+    _heat()  # draw the lineup; nothing is scored
+
+    assert client.post("/heat/set", json={"heat": target}, headers=ADMIN).status_code == 200
+
+    assert _get_heat_state().cooldown_suppressed_heat is None
+
+
+def test_set_heat_onto_a_partly_scored_heat_leaves_no_suppression_marker(clock: Clock) -> None:
+    _add_players(8)
+    _set_tables(2)
+    heat = _heat()
+    _score(heat["matchups"][0])  # one of two tables
+
+    assert client.post("/heat/set", json={"heat": 1}, headers=ADMIN).status_code == 200
+
+    assert _get_heat_state().cooldown_suppressed_heat is None
+
+
+def test_set_heat_clears_a_marker_left_on_an_earlier_heat(clock: Clock) -> None:
+    _rewind_onto_finished_heat(clock)
+
+    assert client.post("/heat/set", json={"heat": 5}, headers=ADMIN).status_code == 200
+
+    assert _get_heat_state().cooldown_suppressed_heat is None
+
+
+def test_reset_clears_the_suppression_marker(clock: Clock) -> None:
+    _rewind_onto_finished_heat(clock)
+
+    assert client.post("/admin/reset-tournament", headers=ADMIN).status_code == 200
+
+    assert _get_heat_state().cooldown_suppressed_heat is None
+
+
+def test_advance_clears_the_suppression_marker(clock: Clock) -> None:
+    _rewind_onto_finished_heat(clock)
+
+    assert client.post("/heat/start-next", headers=ADMIN).status_code == 200
+
+    assert _get_heat_state().cooldown_suppressed_heat is None
+
+
+def test_mode_switch_clears_the_suppression_marker(clock: Clock) -> None:
+    _rewind_onto_finished_heat(clock)
+
+    assert client.post("/admin/mode", json={"mode": "shuffled"}, headers=ADMIN).status_code == 200
+
+    assert _get_heat_state().cooldown_suppressed_heat is None

@@ -126,6 +126,11 @@ class HeatState(BaseModel):
     vote_threshold_pct: int = DEFAULT_VOTE_THRESHOLD_PCT
     phase: str = "regular"
     knockout_seeds: list[str] = []
+    # Shuffled 1v1 knockout: ids of the seeded players (parallel to ``knockout_seeds``, which
+    # carries their display names) and the bracket matchups still waiting for their own heat
+    # (the second semi-final when only one table plays). Both empty outside that knockout.
+    knockout_seed_player_ids: list[str] = []
+    knockout_pending: list[HeatMatchup] = []
     frozen: bool = False
     # Persisted next-heat forecast (both modes). ``forecast_key`` fingerprints the
     # inputs the forecast was computed from, so a stale forecast is never served
@@ -178,9 +183,14 @@ class HeatInfo(BaseModel):
     vote_threshold_pct: int = DEFAULT_VOTE_THRESHOLD_PCT
     phase: str = "regular"
     knockout_seeds: list[str] = []
+    # Shuffled mode: ids of the seeded players, in ``knockout_seeds`` order (empty otherwise).
+    knockout_seed_player_ids: list[str] = []
     frozen: bool = False
     wrap_up_allowed: bool = False
     knockout_allowed: bool = False
+    # Shuffled regular phase: why ``knockout_allowed`` is false (the same text a
+    # POST /admin/start-knockout 400 carries); null when allowed or in any other phase / mode.
+    knockout_blocked_reason: str | None = None
     # Shuffled mode: ids of the players sitting out the current / next heat
     # (``teams_sitting_out`` / ``next_sitting_out`` carry their display names).
     sitting_out_player_ids: list[str] = []
@@ -193,8 +203,12 @@ class HeatInfo(BaseModel):
     cooldown_ends_at: str | None = None
     votes: list[str] = []
     votes_required: int = 0
-    # Inert placeholder for a later story (knockout warning).
+    # Shuffled regular phase: text warning when the active players have not all played the same
+    # number of games. Informational only; it never blocks starting the knockout.
     knockout_warning: str | None = None
+    # Shuffled mode, phase "complete": the single-player champion (display name and id).
+    champion: str | None = None
+    champion_player_id: str | None = None
 
 
 # ---------------------------------------------------------------------------

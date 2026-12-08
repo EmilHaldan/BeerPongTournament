@@ -471,8 +471,10 @@ def admin_start_knockout(
 ) -> HeatInfo:
     """Begin the top-4 single-elimination bracket (admin only).
 
-    Returns 400 when the tournament is not in the regular phase or when
-    fewer than 4 eligible teams (with members) are registered.
+    Fixed mode: top-4 teams; 400 when fewer than 4 eligible teams (with members) are
+    registered or their match counts differ. Shuffled mode: 1v1 among the top 4 active
+    players with an APPG; 400 with the reason when fewer than 4 qualify. Both: 400 when
+    the tournament is not in the regular phase.
     """
     settings = get_settings()
     if x_admin_token != settings.ADMIN_TOKEN:

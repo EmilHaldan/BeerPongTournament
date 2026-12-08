@@ -122,6 +122,12 @@ setInterval(async () => {
 
 let modeModalTarget = null;
 let modeCountdownTimer = null;
+let modeModalOpener = null;
+// In-flight guard for POST /admin/mode: set synchronously on submit so a second
+// Enter/click cannot start a second wipe, and aborted when the modal closes so a
+// late success is never applied to a modal the user already dismissed.
+let modeSwitchInFlight = false;
+let modeSwitchAbort = null;
 
 function modeEl(id) {
   return document.getElementById(id);
@@ -174,8 +180,59 @@ function startModeCountdown() {
   modeCountdownTimer = setInterval(tick, MODE_COUNTDOWN_TICK_MS);
 }
 
+function isModeModalOpen() {
+  const modal = modeEl("mode-modal");
+  return !!modal && !modal.classList.contains("hidden");
+}
+
+const MODE_FOCUSABLE =
+  'button:not([disabled]), input:not([disabled]), [href], select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+// Visible, enabled controls inside the dialog, in tab order.
+function modeModalFocusables() {
+  const content = modeEl("mode-modal").querySelector(".modal-content");
+  return [...content.querySelectorAll(MODE_FOCUSABLE)].filter((el) => el.offsetParent !== null);
+}
+
+// While the modal is open: Escape closes from anywhere, Tab wraps inside the
+// dialog, and focus that ends up outside it (e.g. after clicking plain text,
+// which moves it to <body>) is pulled back in.
+function handleModeModalKeydown(e) {
+  if (!isModeModalOpen()) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeModeModal();
+    return;
+  }
+  if (e.key !== "Tab") return;
+  const items = modeModalFocusables();
+  if (items.length === 0) {
+    e.preventDefault();
+    return;
+  }
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement;
+  const inside = items.includes(active);
+  if (e.shiftKey && (active === first || !inside)) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && (active === last || !inside)) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function handleModeModalFocusIn(e) {
+  if (!isModeModalOpen()) return;
+  if (modeEl("mode-modal").contains(e.target)) return;
+  const items = modeModalFocusables();
+  if (items.length > 0) items[0].focus();
+}
+
 function openModeModal() {
   if (!isValidMode(currentMode)) return;
+  modeModalOpener = document.activeElement;
   modeModalTarget = currentMode === MODE_FIXED ? MODE_SHUFFLED : MODE_FIXED;
   const label = MODE_LABELS[modeModalTarget];
   modeEl("mode-modal-title").textContent = `Switch to ${label}?`;
@@ -189,19 +246,34 @@ function openModeModal() {
   modeEl("mode-modal-status").textContent = "";
   setModeModalFeedback("");
   modeEl("mode-modal").classList.remove("hidden");
+  document.addEventListener("keydown", handleModeModalKeydown);
+  document.addEventListener("focusin", handleModeModalFocusIn);
   startModeCountdown();
   modeEl("mode-cancel").focus();
 }
 
 function closeModeModal() {
   stopModeCountdown();
+  document.removeEventListener("keydown", handleModeModalKeydown);
+  document.removeEventListener("focusin", handleModeModalFocusIn);
+  // Dismissing mid-request: stop waiting for the response and ignore it. The
+  // server may still have applied the switch; the next /heat sync repaints.
+  const wasInFlight = modeSwitchInFlight;
+  if (modeSwitchAbort) modeSwitchAbort.abort();
+  modeSwitchAbort = null;
+  modeSwitchInFlight = false;
   modeModalTarget = null;
   const modal = modeEl("mode-modal");
   if (modal) modal.classList.add("hidden");
   const pin = modeEl("mode-pin");
   if (pin) pin.value = "";
-  const switchBtn = modeEl("mode-switch");
-  if (switchBtn) switchBtn.focus();
+  const confirmBtn = modeEl("mode-confirm");
+  if (confirmBtn) confirmBtn.disabled = false;
+  // Return focus to whatever opened the dialog (the mode switch).
+  const target = modeModalOpener && modeModalOpener.isConnected ? modeModalOpener : modeEl("mode-switch");
+  modeModalOpener = null;
+  if (target) target.focus();
+  if (wasInFlight) loadHeatInfo();
 }
 
 function showModePinStep() {
@@ -215,6 +287,7 @@ function showModePinStep() {
 }
 
 async function confirmModeSwitch() {
+  if (modeSwitchInFlight) return;
   const target = modeModalTarget;
   const pin = modeEl("mode-pin").value.trim();
   if (!target) return;
@@ -223,12 +296,16 @@ async function confirmModeSwitch() {
     return;
   }
   const confirmBtn = modeEl("mode-confirm");
+  const controller = new AbortController();
+  modeSwitchInFlight = true;
+  modeSwitchAbort = controller;
   confirmBtn.disabled = true;
   try {
     const resp = await fetch(API_BASE_URL + "/admin/mode", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Admin-Token": pin },
       body: JSON.stringify({ mode: target }),
+      signal: controller.signal,
     });
     if (resp.status === 403) {
       setModeModalFeedback("Incorrect PIN. The mode was not changed.");
@@ -237,6 +314,10 @@ async function confirmModeSwitch() {
     }
     if (!resp.ok) throw new Error(await readErrorMessage(resp));
     const data = await resp.json();
+    // The modal was dismissed while we waited: do not apply a stale success.
+    if (controller.signal.aborted) return;
+    modeSwitchInFlight = false;
+    modeSwitchAbort = null;
     closeModeModal();
     renderHeatInfo(data);
     loadAdminHeatInfo();
@@ -245,9 +326,14 @@ async function confirmModeSwitch() {
     loadMatches();
     loadLeaderboard();
   } catch (err) {
+    if (controller.signal.aborted) return;
     setModeModalFeedback("Could not switch mode: " + err.message);
   } finally {
-    confirmBtn.disabled = false;
+    if (modeSwitchAbort === controller) {
+      modeSwitchInFlight = false;
+      modeSwitchAbort = null;
+      confirmBtn.disabled = false;
+    }
   }
 }
 
@@ -260,9 +346,6 @@ modeEl("mode-pin").addEventListener("keydown", (e) => {
     e.preventDefault();
     confirmModeSwitch();
   }
-});
-modeEl("mode-modal").addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeModeModal();
 });
 
 // ── Shuffled admin: reshuffle teams ──────────────────────────────────

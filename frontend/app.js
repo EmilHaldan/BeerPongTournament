@@ -1508,6 +1508,8 @@ function renderAdminPlayers(players) {
 async function deletePlayer(playerId) {
   if (!confirm("Are you sure you want to remove this player?")) return;
 
+  // A stale 409 ("disable instead") from an earlier attempt must not linger.
+  _clearWipeFeedback("wipe-players-feedback");
   try {
     const resp = await fetch(API_BASE_URL + "/players/" + playerId, {
       method: "DELETE",
@@ -1531,6 +1533,14 @@ async function deletePlayer(playerId) {
 }
 
 // ── Admin: Wipe all teams / players ───────────────────────────────────
+
+function _clearWipeFeedback(feedbackId) {
+  const el = document.getElementById(feedbackId);
+  if (!el) return;
+  el.textContent = "";
+  el.classList.remove("error", "success");
+  el.classList.add("hidden");
+}
 
 function _setWipeFeedback(feedbackId, msg, kind) {
   const el = document.getElementById(feedbackId);
